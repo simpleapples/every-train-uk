@@ -1,7 +1,7 @@
 // Entry point. FEED=demo (default) runs simulated services; FEED=nrod
 // connects to Network Rail's live TRUST feed.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -13,13 +13,16 @@ import { lineLengthM, TrackNetwork, type TrackJson } from './engine/track.ts';
 import { searchByStation, type SearchStop } from './engine/stationSearch.ts';
 import { describeTrain } from './engine/trainDetails.ts';
 import { RunTimes, type RunTimesState } from './engine/runTimes.ts';
+import { BerthPlaces, type BerthPlacesState } from './engine/berthPlaces.ts';
+import { Smart, type SmartRow } from './engine/smart.ts';
 import { type OperatorNameFn, type StoreState, TrainStore, type TrainView } from './engine/trainStore.ts';
 import { DemoFeed } from './feeds/demoFeed.ts';
 import { OPERATORS } from './feeds/demoNetwork.ts';
 import type { Feed, PlannedStop } from './feeds/feed.ts';
-import { NrodFeed } from './feeds/nrodFeed.ts';
+import { NrodFeed, type NrodOptions } from './feeds/nrodFeed.ts';
 import { VstpFeed } from './feeds/vstpFeed.ts';
-import { type Credentials, fetchCorpus } from './feeds/nrodFiles.ts';
+import { TdFeed } from './feeds/tdFeed.ts';
+import { type Credentials, fetchCorpus, fetchSmart } from './feeds/nrodFiles.ts';
 import { operatorName as liveOperatorName, TFL_RUN_TOCS } from './feeds/tocCodes.ts';
 import { keepTimetable } from './schedule/keeper.ts';
 import type { Timetable, VstpSchedule } from './schedule/timetable.ts';
@@ -37,6 +40,10 @@ const stateDir = resolve(env.STATE_DIR ?? fileURLToPath(new URL('../state', impo
 const SAVE_EVERY_MS = 30_000;
 // Section run times change slowly and the file is larger.
 const SAVE_RUN_TIMES_EVERY_MS = 5 * 60_000;
+// Berth places more so (tens of MB once the network is learned).
+const SAVE_BERTHS_EVERY_MS = 15 * 60_000;
+// SMART changes when lines are resignalled: downloaded again once a week.
+const SMART_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 
 function loadJson<T>(rel: string, hint: string): T {
   try {
@@ -64,6 +71,7 @@ let feed: Feed;
 let locations: LocationIndex;
 let operatorName: OperatorNameFn = () => undefined;
 let creds: Credentials | null = null;
+let nrodOptions: NrodOptions | null = null;
 
 if (feedKind === 'demo') {
   locations = LocationIndex.byKey(stations);
@@ -75,19 +83,18 @@ if (feedKind === 'demo') {
     process.exit(1);
   }
   creds = { username: env.NROD_USERNAME, password: env.NROD_PASSWORD };
+  nrodOptions = {
+    ...creds,
+    host: env.NROD_HOST,
+    port: env.NROD_PORT ? Number(env.NROD_PORT) : undefined,
+    tls: env.NROD_TLS === 'true',
+  };
   // Junctions, yards and signals too, so freight trains can be drawn where they are.
   const timingPointsFile = new URL('../data/timing-points.json', import.meta.url);
   const timingPoints = existsSync(timingPointsFile) ? (JSON.parse(readFileSync(timingPointsFile, 'utf8')) as TimingPointTable) : undefined;
   locations = LocationIndex.byStanox(stations, await loadStanox(creds), timingPoints);
   operatorName = liveOperatorName;
-  feed = new NrodFeed({
-    username: env.NROD_USERNAME,
-    password: env.NROD_PASSWORD,
-    host: env.NROD_HOST,
-    port: env.NROD_PORT ? Number(env.NROD_PORT) : undefined,
-    tls: env.NROD_TLS === 'true',
-    topic: env.NROD_TOPIC,
-  });
+  feed = new NrodFeed({ ...nrodOptions, topic: env.NROD_TOPIC });
 } else {
   console.error(`Unknown FEED "${feedKind}"; use demo or nrod.`);
   process.exit(1);
@@ -117,7 +124,10 @@ const tflOn = env.TFL !== 'off' && existsSync(tflFile);
 // Live mode records how long trains take between reporting points (demo
 // trains run to made-up times, so they would only spoil the record).
 const runTimes = creds ? new RunTimes() : null;
-const store = new TrainStore(locations, operatorName, trackDistance, tflOn ? TFL_RUN_TOCS : new Set(), runTimes);
+// And where along each section the train describer's berth steps are (TD=off
+// to leave the train describer feed alone).
+const berthPlaces = creds && env.TD !== 'off' ? new BerthPlaces() : null;
+const store = new TrainStore(locations, operatorName, trackDistance, tflOn ? TFL_RUN_TOCS : new Set(), runTimes, berthPlaces);
 // The demo plans its own trains: where they stop and where they run through.
 if (feed.plannedStops) store.setPlannedStops(feed.plannedStops.bind(feed));
 
@@ -151,6 +161,8 @@ let timetable: Timetable | null = null;
 let plannedStops: ((id: string) => PlannedStop[] | undefined) | undefined = feed.plannedStops?.bind(feed);
 const stateFile = join(stateDir, 'trains.json');
 const runTimesFile = join(stateDir, 'runtimes.json');
+const berthsFile = join(stateDir, 'berths.json');
+const smartFile = join(stateDir, 'smart.json');
 // Short-notice schedules (VSTP): applied to each day's timetable as it loads,
 // and kept across restarts until they have run.
 const vstpFile = join(stateDir, 'vstp.json');
@@ -163,6 +175,33 @@ const writeState = (file: string, data: unknown) => {
 };
 const saveRunTimes = () => {
   if (runTimes?.dirty) writeState(runTimesFile, runTimes.exportState(Date.now()));
+};
+const saveBerths = () => {
+  if (berthPlaces?.dirty) writeState(berthsFile, berthPlaces.exportState(Date.now()));
+};
+/** SMART from the last download, then from Network Rail when that is a week old (or missing). */
+let smartLoaded = false;
+const loadSmart = async (c: Credentials) => {
+  const age = existsSync(smartFile) ? Date.now() - statSync(smartFile).mtimeMs : Infinity;
+  if (!smartLoaded && age < Infinity) {
+    try {
+      store.setSmart(new Smart(JSON.parse(readFileSync(smartFile, 'utf8')) as SmartRow[]));
+      smartLoaded = true;
+    } catch (err) {
+      console.warn(`Could not read SMART: ${(err as Error).message}`);
+    }
+  }
+  if (smartLoaded && age < SMART_MAX_AGE_MS) return;
+  try {
+    const rows = await fetchSmart(c);
+    const smart = new Smart(rows);
+    store.setSmart(smart);
+    smartLoaded = true;
+    console.log(`SMART: ${smart.size} berth steps to TRUST events`);
+    writeState(smartFile, rows);
+  } catch (err) {
+    console.warn(`Could not download SMART: ${(err as Error).message}`);
+  }
 };
 const saveState = () => {
   writeState(stateFile, store.exportState(Date.now()));
@@ -191,9 +230,29 @@ if (creds) {
       console.warn(`Could not restore run times: ${(err as Error).message}`);
     }
   }
+  if (berthPlaces && existsSync(berthsFile)) {
+    try {
+      const n = berthPlaces.importState(JSON.parse(readFileSync(berthsFile, 'utf8')) as BerthPlacesState);
+      console.log(`Restored places for ${n} berth steps`);
+    } catch (err) {
+      console.warn(`Could not restore berth places: ${(err as Error).message}`);
+    }
+  }
   setInterval(() => {
     try { saveRunTimes(); } catch (err) { console.warn(`Could not save run times: ${(err as Error).message}`); }
   }, SAVE_RUN_TIMES_EVERY_MS);
+  if (berthPlaces && nrodOptions) {
+    setInterval(() => {
+      try { saveBerths(); } catch (err) { console.warn(`Could not save berth places: ${(err as Error).message}`); }
+    }, SAVE_BERTHS_EVERY_MS);
+    const c = creds;
+    void loadSmart(c);
+    // Hourly: a failed download is tried again soon; otherwise it waits for the week.
+    setInterval(() => void loadSmart(c), 60 * 60_000);
+    const td = new TdFeed(nrodOptions);
+    store.setBerthFeed(() => td.status());
+    td.start((steps) => store.berthSteps(steps));
+  }
   if (existsSync(vstpFile)) {
     try { vstp = JSON.parse(readFileSync(vstpFile, 'utf8')) as VstpSchedule[]; } catch { /* start afresh */ }
   }
@@ -212,7 +271,7 @@ if (creds) {
     },
   });
   // Trains without a schedule pick one up at their next report.
-  new VstpFeed(creds).start((v) => {
+  new VstpFeed(nrodOptions ?? creds).start((v) => {
     vstp.push(v);
     vstpChanged = true;
     timetable?.addVstp(v);
@@ -261,6 +320,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (creds) {
       try { saveState(); } catch { /* best effort on the way out */ }
       try { saveRunTimes(); } catch { /* best effort on the way out */ }
+      try { saveBerths(); } catch { /* best effort on the way out */ }
     }
     app.close();
     process.exit(0);

@@ -6,13 +6,20 @@
 // enough trains of its kind have run that section, halfway between that and
 // what they usually take. The browser interpolates along that segment; the
 // server only sends segment changes.
+//
+// In live mode the train describer's berth steps are kept with the train whose
+// headcode they carry, and learned as places along each section (see
+// berthPlaces.ts). The map does not use them yet; the status scores them.
 
-import type { PlannedStop } from '../feeds/feed.ts';
+import type { FeedStatus, PlannedStop } from '../feeds/feed.ts';
 import type { ScheduleInfo, ScheduleLookup } from '../schedule/timetable.ts';
+import { type BerthPlaces, berthKey } from './berthPlaces.ts';
 import type { LocationIndex, Place } from './locations.ts';
 import { type Motion, railRates } from './motion.ts';
 import { PredictionErrors, type PredictionSummary, type ScoredRun } from './predictionErrors.ts';
+import { shareAt, timeAtShare } from './runProfile.ts';
 import type { Leg, RunTimes } from './runTimes.ts';
+import type { BerthStep, Smart } from './smart.ts';
 import {
   MSG_ACTIVATION,
   MSG_CANCELLATION,
@@ -86,6 +93,42 @@ export interface StoreStats {
   lastMessageAt: number | null;
 }
 
+/** Live mode: the train describer's berth steps, and how they would place trains. */
+export interface BerthStats {
+  feed?: FeedStatus;
+  steps: {
+    received: number;
+    /** Kept with the one train on the map whose headcode they carry. */
+    kept: number;
+    /** Dropped: more than one train on the map near where the step is has that headcode. */
+    sharedHeadcode: number;
+    /** Dropped: no train with that headcode is anywhere near (another train elsewhere has it too). */
+    farAway: number;
+  };
+  runs: {
+    /**
+     * Runs that ended where they were drawn running to, with berth steps and
+     * a track length; not those stopping there but first heard of leaving.
+     */
+    ended: number;
+    /** Of those, with the train describer's time for leaving (from SMART), and for getting there. */
+    exactStart: number;
+    exactEnd: number;
+    /** Runs with both, whose steps were learned. */
+    learned: number;
+    /** Steps on learned runs left out: in a TD area nowhere near that section. */
+    untrustedSteps: number;
+  };
+  smartRows: number;
+  places: { steps: number; placed: number; places: number };
+  /**
+   * Against the train describer's time for getting there: as drawn, and put
+   * back on the last placed step before it (not the step it got there by,
+   * which is what times getting there).
+   */
+  predictions: PredictionSummary;
+}
+
 /** One reported location, with arrival and/or departure merged. */
 export interface HistoryEntry {
   key: string;
@@ -115,7 +158,7 @@ interface TrainRecord {
    * then recorded under, and the timetable's and the learned time, so each
    * can be scored when the train gets there.
    */
-  timing?: { leg: Leg; from: number; timetableMs: number; learnedMs?: number };
+  timing?: { leg: Leg; from: number; fromArrives: boolean; timetableMs: number; learnedMs?: number };
   /** From the activation message: which schedule, starting which day. */
   uid?: string;
   runDate?: string;
@@ -149,6 +192,25 @@ const BST_SKEW_MS = 60 * 60_000;
 // happened half a minute after its stamp, on average, and a train is drawn
 // from then. Times shown in its stops stay TRUST's own.
 export const ROUNDED_DOWN_MS = 30_000;
+
+// Berth steps kept per train: a long section at a step every 40 seconds.
+const MAX_STEPS = 300;
+// SMART offsets are under ten minutes either way, so a report's step is never
+// further from it than this.
+const STEPS_KEPT_MS = 12 * 60_000;
+// Steps for a headcode no train on the map carries yet are kept this long (at
+// most this many): a train's first report comes seconds after its step.
+const UNCLAIMED_MS = 3 * 60_000;
+const MAX_UNCLAIMED = 20;
+// Headcodes repeat around the country. A TD area SMART does not tie to either
+// end of a section is still on it if a place SMART does tie it to is within
+// about this far of the section (or of where a train stands); a train
+// elsewhere with the same headcode is mostly hundreds of kilometres away.
+const AREA_REACH_M = 20_000;
+// A step this close to either end of a run is the train leaving or arriving.
+const STEP_MARGIN_MS = 3000;
+// Shorter than this between the describer's times for leaving and arriving is a bad match.
+const MIN_PLACED_RUN_MS = 20_000;
 
 // Headcode first digit 0/3/4/5/6/7/8 is light engines, empty stock or freight.
 const NON_PASSENGER_CLASSES = new Set(['0', '3', '4', '5', '6', '7', '8']);
@@ -193,6 +255,11 @@ export class TrainStore {
   #distance: DistanceFn | null;
   #skipTocs: ReadonlySet<string>;
   #runTimes: RunTimes | null;
+  #berthPlaces: BerthPlaces | null;
+  #smart: Smart | null = null;
+  /** Each TD area's places that SMART ties it to and that are on the map. */
+  #areaPlaces = new Map<string, Place[]>();
+  #berthFeed: (() => FeedStatus) | null = null;
   #timetable: ScheduleLookup | null = null;
   #feedStops: ((trainId: string) => PlannedStop[] | undefined) | null = null;
   #trains = new Map<string, TrainRecord>();
@@ -200,6 +267,13 @@ export class TrainStore {
   #removed = new Set<string>();
   #stats: StoreStats = { messages: 0, byType: {}, unplacedReports: 0, lastMessageAt: null };
   #predictions = new PredictionErrors();
+  /** Recent berth steps per train id, and which trains on the map carry each headcode. */
+  #steps = new Map<string, BerthStep[]>();
+  #unclaimed = new Map<string, BerthStep[]>();
+  #byHeadcode = new Map<string, Set<string>>();
+  #indexedAs = new Map<string, string>();
+  #berthStats = { steps: { received: 0, kept: 0, sharedHeadcode: 0, farAway: 0 }, runs: { ended: 0, exactStart: 0, exactEnd: 0, learned: 0, untrustedSteps: 0 } };
+  #berthPredictions = new PredictionErrors(['fixed']);
 
   constructor(
     locations: LocationIndex,
@@ -209,12 +283,15 @@ export class TrainStore {
     skipTocs: ReadonlySet<string> = new Set(),
     /** Where to record how long each section run took (live mode). */
     runTimes: RunTimes | null = null,
+    /** Where to learn the places of the train describer's berth steps (live mode). */
+    berthPlaces: BerthPlaces | null = null,
   ) {
     this.#locations = locations;
     this.#operatorName = operatorName;
     this.#distance = distance;
     this.#skipTocs = skipTocs;
     this.#runTimes = runTimes;
+    this.#berthPlaces = berthPlaces;
   }
 
   apply(msg: TrustMessage, receivedAt: number): void {
@@ -243,6 +320,52 @@ export class TrainStore {
     }
   }
 
+  /**
+   * Live mode: berth steps from the train describer, each kept with the train
+   * on the map whose headcode it carries, if it is anywhere near where the
+   * step is. Of two trains with the same headcode, the one near it; if both
+   * or neither are, the step is dropped. One no train on the map carries is
+   * kept a few minutes for a train about to make its first report.
+   */
+  berthSteps(steps: readonly BerthStep[]): void {
+    if (!this.#berthPlaces) return;
+    const stats = this.#berthStats.steps;
+    for (const step of steps) {
+      stats.received++;
+      const ids = this.#byHeadcode.get(step.descr);
+      if (!ids) {
+        let waiting = this.#unclaimed.get(step.descr);
+        if (!waiting) this.#unclaimed.set(step.descr, (waiting = []));
+        waiting.push(step);
+        if (waiting.length > MAX_UNCLAIMED) waiting.shift();
+        continue;
+      }
+      const near = [...ids].filter((i) => this.#nearTrain(step.area, i));
+      if (near.length !== 1) {
+        if (near.length) stats.sharedHeadcode++;
+        else stats.farAway++;
+        continue;
+      }
+      const [id] = near;
+      let list = this.#steps.get(id);
+      if (!list) this.#steps.set(id, (list = []));
+      list.push(step);
+      if (list.length > MAX_STEPS) list.splice(0, list.length - MAX_STEPS);
+      stats.kept++;
+    }
+  }
+
+  /** Live mode: which berth steps make which TRUST events (SMART), for the describer's times of TRUST's reports. */
+  setSmart(smart: Smart | null): void {
+    this.#smart = smart;
+    this.#areaPlaces.clear();
+  }
+
+  /** Live mode: the train describer feed's connection, for the status. */
+  setBerthFeed(status: (() => FeedStatus) | null): void {
+    this.#berthFeed = status;
+  }
+
   /** Drops trains that terminated a while ago or stopped reporting. */
   prune(now: number): void {
     for (const [id, rec] of this.#trains) {
@@ -250,6 +373,9 @@ export class TrainStore {
       const idle = now - rec.lastSeen;
       if (v?.state === 'terminated' && idle > TERMINATED_LINGER_MS) this.#remove(id);
       else if (idle > STALE_AFTER_MS + (v?.runMs ?? 0)) this.#remove(id);
+    }
+    for (const [descr, waiting] of this.#unclaimed) {
+      if (waiting.at(-1)!.time < now - UNCLAIMED_MS) this.#unclaimed.delete(descr);
     }
   }
 
@@ -278,15 +404,26 @@ export class TrainStore {
     return out;
   }
 
-  get stats(): StoreStats & { tracked: number; onMap: number; runTimes?: { sections: number; runs: number }; predictions: PredictionSummary } {
+  get stats(): StoreStats & { tracked: number; onMap: number; runTimes?: { sections: number; runs: number }; predictions: PredictionSummary; berths?: BerthStats } {
     let onMap = 0;
     for (const rec of this.#trains.values()) if (rec.view) onMap++;
+    const now = this.#stats.lastMessageAt ?? 0;
     return {
       ...this.#stats,
       tracked: this.#trains.size,
       onMap,
       ...(this.#runTimes && { runTimes: this.#runTimes.stats }),
-      predictions: this.#predictions.summary(this.#stats.lastMessageAt ?? 0),
+      predictions: this.#predictions.summary(now),
+      ...(this.#berthPlaces && {
+        berths: {
+          ...(this.#berthFeed && { feed: this.#berthFeed() }),
+          steps: { ...this.#berthStats.steps },
+          runs: { ...this.#berthStats.runs },
+          smartRows: this.#smart?.size ?? 0,
+          places: this.#berthPlaces.stats,
+          predictions: this.#berthPredictions.summary(now),
+        },
+      }),
     };
   }
 
@@ -334,6 +471,7 @@ export class TrainStore {
       // recorded nor scored (see #score).
       rec.timing = undefined;
       this.#trains.set(rec.id, rec);
+      this.#index(rec);
       if (rec.view) this.#changed.add(rec.id);
       n++;
     }
@@ -371,7 +509,10 @@ export class TrainStore {
     const happened = Number.isFinite(stamp) && stamp > 0 ? at + ROUNDED_DOWN_MS : at;
     const delayMin = delayOf(body);
     // The first report from somewhere new ends the run the train was drawn on.
-    if (rec.view?.state === 'moving' && body.loc_stanox && rec.history.at(-1)?.key !== body.loc_stanox) this.#score(rec, rec.view, body.loc_stanox, at, happened);
+    if (rec.view?.state === 'moving' && body.loc_stanox && rec.history.at(-1)?.key !== body.loc_stanox) this.#score(rec, rec.view, body.loc_stanox, at, happened, body.event_type === 'ARRIVAL');
+    // Steps from well before this report, or before the run still being drawn
+    // began, can no longer place a run.
+    this.#trimSteps(id, Math.min(at, rec.timing?.from ?? at) - STEPS_KEPT_MS);
     this.#record(rec, body, at, delayMin);
     rec.nextKey = body.next_report_stanox || undefined;
     this.#findSchedule(rec, body, receivedAt);
@@ -450,7 +591,7 @@ export class TrainStore {
       // Halfway between the two: on a sample of runs, closer than either alone
       // (the status keeps scoring all three, so this can be checked).
       const runMs = happened + (learnedMs === undefined ? timetableMs : (timetableMs + learnedMs) / 2) - departedAt;
-      rec.timing = { leg, from: at, timetableMs, ...(learnedMs !== undefined && { learnedMs }) };
+      rec.timing = { leg, from: at, fromArrives: body.event_type === 'ARRIVAL', timetableMs, ...(learnedMs !== undefined && { learnedMs }) };
       rec.view = { ...base, departedAt, state: 'moving', to: next, runMs, motion, speedKmh: capped(this.#speedKmh(here.key, next.key, runMs), base.topKmh) };
     } else if (placed && !passing) {
       const toward = next && next.key !== here.key ? next.key : undefined;
@@ -459,6 +600,7 @@ export class TrainStore {
     } else {
       rec.view = { ...rec.view!, ...scheduled, delayMin, reportedAt: at, measuredKmh: base.measuredKmh, measuredSection: base.measuredSection, topKmh: base.topKmh };
     }
+    this.#index(rec);
     this.#changed.add(id);
     // Removed and re-added within one push: the browser must not drop it.
     this.#removed.delete(id);
@@ -555,7 +697,7 @@ export class TrainStore {
   }
 
   /** How far off the run the train was drawn on was, now it reports at `key` (at TRUST's `at`, so `happened`). */
-  #score(rec: TrainRecord, was: TrainView, key: string, at: number, happened: number): void {
+  #score(rec: TrainRecord, was: TrainView, key: string, at: number, happened: number, arrives: boolean): void {
     const t = rec.timing;
     // Only a run planned since the server started, not one brought back
     // across a restart (it may have ended while nobody was listening).
@@ -572,6 +714,128 @@ export class TrainStore {
     if (t.learnedMs !== undefined) offMs.learned = at - (t.from + t.learnedMs);
     const lengthM = this.#distance?.(was.from.key, key) ?? undefined;
     this.#predictions.add({ at, ranMs: happened - was.departedAt, offMs, ...(lengthM && { lengthM }) });
+    this.#placeSteps(rec, was, t, at, arrives);
+  }
+
+  /**
+   * The berth steps the train made on the run it has just finished: first
+   * scored (would putting it back on the last one with a learned place have
+   * drawn it closer?), then learned. Only against the train describer's time
+   * for getting there, and only learned with its time for leaving too, so a
+   * place is not off by TRUST's rounding.
+   */
+  #placeSteps(rec: TrainRecord, was: TrainView, t: NonNullable<TrainRecord['timing']>, at: number, arrives: boolean): void {
+    const places = this.#berthPlaces;
+    const smart = this.#smart;
+    const steps = this.#steps.get(rec.id);
+    if (!places || !smart || !steps?.length || !was.motion) return;
+    const lengthM = this.#distance?.(t.leg.from, t.leg.to);
+    const from = this.#locations.get(t.leg.from);
+    const to = this.#locations.get(t.leg.to);
+    // A train that stops there but is first heard of leaving: its run would take in the stop.
+    if (!lengthM || !from || !to || (t.leg.endsStopped && !arrives)) return;
+    const stats = this.#berthStats.runs;
+    stats.ended++;
+    // For a train that stops there, an arrival is not its departure (nor the other way round).
+    const start = smart.exactTime(steps, t.leg.from, t.fromArrives, t.from, !t.leg.startsStopped);
+    const end = smart.exactTime(steps, t.leg.to, arrives, at, !t.leg.endsStopped);
+    if (start !== undefined) stats.exactStart++;
+    if (end === undefined) return;
+    stats.exactEnd++;
+    const left = start ?? t.from + ROUNDED_DOWN_MS;
+    const made = steps.filter((s) => s.time > left + STEP_MARGIN_MS && s.time < end - STEP_MARGIN_MS).sort((a, b) => a.time - b.time);
+    const areas = new Map<string, boolean>();
+    const trusted = (area: string) => areas.get(area) ?? areas.set(area, this.#areaNear(area, from, to)).get(area)!;
+
+    const offMs: ScoredRun['offMs'] = { shown: end - (was.departedAt + was.runMs) };
+    for (let i = made.length - 1; i >= 0; i--) {
+      const s = made[i];
+      // Not the step it got there by: that times the end, so it would score itself.
+      if (!trusted(s.area) || smart.makesAt(s, t.leg.to)) continue;
+      const share = places.place(berthKey(t.leg, s));
+      if (share === undefined) continue;
+      // There at that step, then on at the pace it was drawn at.
+      offMs.fixed = end - (s.time + was.runMs - timeAtShare(lengthM, was.runMs, was.motion, share));
+      break;
+    }
+    this.#berthPredictions.add({ at: end, ranMs: end - left, lengthM, offMs });
+
+    if (start === undefined || end - start < MIN_PLACED_RUN_MS) return;
+    for (const s of made) {
+      if (trusted(s.area)) places.add(berthKey(t.leg, s), shareAt(lengthM, end - start, was.motion, s.time - start), at);
+      else stats.untrustedSteps++;
+    }
+    stats.learned++;
+  }
+
+  /** Whether TD `area` could be where this train is: about its section (or where it stands). */
+  #nearTrain(area: string, id: string): boolean {
+    const v = this.#trains.get(id)?.view;
+    // Before SMART is loaded, nothing to tell by.
+    return !this.#smart || (v !== undefined && this.#areaNear(area, v.from, v.to));
+  }
+
+  /**
+   * Whether TD `area` reaches the section from `a` to `b` (or the place `a`):
+   * SMART ties it to either end, or to a place in the ellipse about them
+   * reaching AREA_REACH_M past either end (or within AREA_REACH_M of `a`).
+   */
+  #areaNear(area: string, a: Place, b: Place | null): boolean {
+    const smart = this.#smart;
+    if (!smart) return false;
+    if (smart.links(area, a.key) || (b && smart.links(area, b.key))) return true;
+    let places = this.#areaPlaces.get(area);
+    if (!places) {
+      places = [];
+      for (const key of smart.placesOf(area)) {
+        const p = this.#locations.get(key);
+        if (p) places.push(p);
+      }
+      this.#areaPlaces.set(area, places);
+    }
+    if (!b) return places.some((p) => metresBetween(p, a) <= AREA_REACH_M);
+    const reach = metresBetween(a, b) + 2 * AREA_REACH_M;
+    return places.some((p) => metresBetween(p, a) + metresBetween(p, b) <= reach);
+  }
+
+  /** Which trains on the map carry each headcode (not those terminated), for their berth steps. */
+  #index(rec: TrainRecord): void {
+    if (!this.#berthPlaces) return;
+    const want = rec.view && rec.view.state !== 'terminated' ? rec.view.headcode : undefined;
+    const had = this.#indexedAs.get(rec.id);
+    if (had === want) return;
+    if (had) this.#unindex(rec.id);
+    if (!want) return;
+    let ids = this.#byHeadcode.get(want);
+    if (!ids) this.#byHeadcode.set(want, (ids = new Set()));
+    ids.add(rec.id);
+    this.#indexedAs.set(rec.id, want);
+    // Its steps from just before it came onto the map, if nobody else could have made them.
+    const waiting = this.#unclaimed.get(want);
+    if (!waiting) return;
+    this.#unclaimed.delete(want);
+    const recent = waiting.filter((s) => s.time >= (rec.view?.reportedAt ?? 0) - UNCLAIMED_MS);
+    if (ids.size !== 1 || !recent.length) return;
+    this.#steps.set(rec.id, [...recent, ...(this.#steps.get(rec.id) ?? [])].sort((a, b) => a.time - b.time));
+    this.#berthStats.steps.kept += recent.length;
+  }
+
+  #unindex(id: string): void {
+    const had = this.#indexedAs.get(id);
+    this.#steps.delete(id);
+    if (!had) return;
+    const ids = this.#byHeadcode.get(had);
+    ids?.delete(id);
+    if (!ids?.size) this.#byHeadcode.delete(had);
+    this.#indexedAs.delete(id);
+  }
+
+  #trimSteps(id: string, before: number): void {
+    const list = this.#steps.get(id);
+    if (!list?.length || list[0].time >= before) return;
+    const kept = list.filter((s) => s.time >= before);
+    if (kept.length) this.#steps.set(id, kept);
+    else this.#steps.delete(id);
   }
 
   /** How long the run from one reporting point to the next took, for that section's usual time. */
@@ -608,6 +872,7 @@ export class TrainStore {
   #remove(id: string | null | undefined): void {
     if (!id || !this.#trains.has(id)) return;
     const hadView = Boolean(this.#trains.get(id)?.view);
+    this.#unindex(id);
     this.#trains.delete(id);
     this.#changed.delete(id);
     if (hadView) this.#removed.add(id);
@@ -622,9 +887,17 @@ export class TrainStore {
     rec.headcode = headcodeOf(revisedId);
     if (rec.view) {
       rec.view = { ...rec.view, headcode: rec.headcode, freight: NON_PASSENGER_CLASSES.has(rec.headcode[0]) };
+      this.#index(rec);
       this.#changed.add(rec.id);
     }
   }
+}
+
+/** Great-circle distance in metres. */
+function metresBetween(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  const r = Math.PI / 180;
+  const h = Math.sin(((b.lat - a.lat) * r) / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(((b.lon - a.lon) * r) / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
 }
 
 /** A report's planned time, with the same clock skew taken out as from its actual time. */

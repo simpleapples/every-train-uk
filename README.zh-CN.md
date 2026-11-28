@@ -74,7 +74,7 @@ Demo 模式不需要账号。国铁是**模拟**的（28 个班次、约 200 列
 
 ### 🔴 接入真实国铁数据
 
-1. 在 [Network Rail Open Data](https://publicdatafeeds.networkrail.co.uk) 免费注册。在 [My Feeds](https://publicdatafeeds.networkrail.co.uk/ntrod/myFeeds) 页面订阅列车运行（全部运营公司）、SCHEDULE、VSTP 和 All Reference Data。名额上限 1000 人，先到先得。
+1. 在 [Network Rail Open Data](https://publicdatafeeds.networkrail.co.uk) 免费注册。在 [My Feeds](https://publicdatafeeds.networkrail.co.uk/ntrod/myFeeds) 页面订阅列车运行（全部运营公司）、TD（全部信号区域）、SCHEDULE、VSTP 和 All Reference Data。名额上限 1000 人，先到先得。
 2. 复制 `.env.example` 为 `.env`，填入 `NROD_USERNAME` 和 `NROD_PASSWORD`。
 3. 运行：
 
@@ -82,7 +82,7 @@ Demo 模式不需要账号。国铁是**模拟**的（28 个班次、约 200 列
    npm run live
    ```
 
-第一次启动时，服务器会用同一个账号把 CORPUS 位置代码和当天的完整时刻表（约 140 MB，几秒钟）下载到 `state/`，之后每晚自动更新时刻表。一两分钟后地图上就有几百列真实列车，并随着列车报告位置越来越多。
+第一次启动时，服务器会用同一个账号把 CORPUS 位置代码、SMART（哪些 TD 信号区段变化对应哪些 TRUST 报告）和当天的完整时刻表（约 140 MB，几秒钟）下载到 `state/`，之后每晚自动更新时刻表。一两分钟后地图上就有几百列真实列车，并随着列车报告位置越来越多。
 
 ## 🐳 Docker 部署
 
@@ -94,7 +94,7 @@ docker compose up -d --build
 - 也可以直接用发布好的镜像：每次推送到 `main` 都会构建 amd64 和 arm64 版本，发布为 Docker Hub 上的 `simpleapples/every-train:latest`（另有短提交号标签）。
 - 固定用实时数据，不管 `.env` 里的 `FEED` 是什么。
 - 换端口：`HOST_PORT=8080 docker compose up -d`。
-- 时刻表、CORPUS 和地图上的列车存在 `state` volume 里，重启和升级后接着用。
+- 时刻表、CORPUS、地图上的列车和服务器学到的东西（区间运行时间、信号区段位置）存在 `state` volume 里，重启和升级后接着用。
 - `docker stop` 时服务器会先保存列车再退出。容器有健康检查（`/api/status`）。
 - 前面加 HTTPS 反向代理（nginx、Caddy）时，不要缓冲 `/api/stream`：它是 Server-Sent Events 长连接。服务器已经发送了 `X-Accel-Buffering: no`。
 
@@ -107,6 +107,7 @@ flowchart LR
   TRUST["Network Rail TRUST<br/>列车运行报告 (STOMP)"] --> Store[TrainStore]
   SCHEDULE["每日时刻表<br/>(SCHEDULE 全量)"] --> Timetable --> Store
   VSTP["临时时刻表<br/>(VSTP, STOMP)"] --> Timetable
+  TD["列车描述器 TD<br/>信号区段变化 (STOMP)"] --> Store
   TfLAPI["TfL Unified API<br/>到站预测 + 线路状态"] --> Tracker[TflTracker]
   NUMBAT[("TfL NUMBAT<br/>典型载客量")] --> Tracker
   OSM[("OpenStreetMap<br/>铁路图")] --> Paths["A* 轨道路径"]
@@ -117,6 +118,7 @@ flowchart LR
 ```
 
 - **没有任何公开数据提供 GPS 位置。** Network Rail 的 TRUST 数据在列车经过计时点时发一条报告：什么时候、晚了多少、下一个计时点是哪、还要几分钟。服务器给每列车保存一个"区间"（从哪、到哪、出发时间、运行时间）。同类列车跑过某个区间几次之后，这个区间的运行时间取时刻表时间和它们通常用时的中间值。TRUST 的时间都是向下取整到分钟，所以列车从报告时间之后半分钟开始画。`/api/status` 的 `stats.predictions` 显示最近一小时里这些时间实际偏差多少。浏览器取两点之间的轨道，让列车沿轨道滑过去。所以服务器只推送变化，不推送位置。
+- **TD 信号区段位置正在学习，地图还没用。** Network Rail 的 TD 数据在列车进入每个信号区段时发一条消息，运行中大约每 40 秒一次，但不告诉你区段在哪。Live 模式把每条消息按车次号交给地图上对应的那列车，用 SMART（Network Rail 的对照表：哪些区段变化对应哪些 TRUST 报告）把每段运行两端的时间精确到秒，再算出每个区段变化在这段路上的位置，取走过它的各趟车的中位数。车次号在全国会重复，所以只有当 SMART 把这条消息所在的 TD 区域对应到这段路附近的地点时，才会采用（同一车次号有几列车时，交给附近那一列）。地图暂时不用这些位置。`/api/status` 的 `stats.berths` 用 TD 自己的到达时间打分：如果把列车拉回到达前最后一个已学到位置的区段（不算决定到达时间的那一个），会画得多准。`TD=off` 可以不订阅这个数据流。
 - **每列车对上它的时刻表。** Live 模式读取 Network Rail 每日完整时刻表，只保留今天运行的约 2.5 万个班次（内存约 15 MB）。用激活消息里的班次编号对；服务器启动前就在跑的车，用"车次号 + 地点 + 计划时间"来对。临时制定的班次（工程车、加开的货运车）从 VSTP 数据流实时并入，重启后也会保留。
 - **TfL 给的是预测，不是位置。** Unified API 告诉我们每列车到后面各站还要几秒。上一站按线路站序推出，速度从各站预测的时间差算出，位置看区间还剩多少。DLR 预测没有车号，所以从各站的预测反推出列车。
 - **轨道几何来自 OpenStreetMap。** 全国路网来自 OpenFreeMap 矢量瓦片，TfL 线路来自 OSM 路线关系，每条线一张图。道岔连接按"线头 25 米内有其他线就连上"重建。
@@ -167,7 +169,7 @@ npm run data:audit      # 用时刻表和轨道核对位置
 ## 🛣️ 路线图
 
 - [x] 接入 VSTP，覆盖当天临时加开的车
-- [ ] 接入 TD（Train Describer），按区域做到信号区段级精度
+- [ ] 接入 TD（Train Describer），做到信号区段级精度：已在学习区段位置（`stats.berths`），下一步用它来画车
 - [ ] 接入 Darwin：预测晚点、站台和取消
 - [ ] 只推送视野内的列车
 - [ ] 回放某一天

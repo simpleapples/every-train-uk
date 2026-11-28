@@ -42,4 +42,15 @@ describe('PredictionErrors', () => {
     // No track length: no distances.
     expect(s.compared?.shown).not.toHaveProperty('kmOff');
   });
+
+  it('compares whichever timings it is set to', () => {
+    const p = new PredictionErrors(['fixed']);
+    p.add({ at: T0, ranMs: 5 * MIN, offMs: { shown: 2 * MIN, fixed: MIN / 2 } });
+    p.add({ at: T0, ranMs: 5 * MIN, offMs: { shown: 3 * MIN } });
+    const s = p.summary(T0);
+    expect(s.shown?.minutesOff.p50).toBe(2);
+    expect(s.compared?.runs).toBe(1);
+    expect(s.compared?.fixed?.minutesOff.p50).toBe(0.5);
+    expect(s.compared).not.toHaveProperty('timetable');
+  });
 });

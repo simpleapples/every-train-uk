@@ -74,7 +74,7 @@ Demo mode needs no account. It **simulates** National Rail (about 200 trains on 
 
 ### 🔴 Live National Rail data
 
-1. Register (free) at [Network Rail Open Data](https://publicdatafeeds.networkrail.co.uk). On the [My Feeds](https://publicdatafeeds.networkrail.co.uk/ntrod/myFeeds) page, subscribe to train movements (all TOCs), SCHEDULE, VSTP and All Reference Data. The service is limited to 1,000 users, first come first served.
+1. Register (free) at [Network Rail Open Data](https://publicdatafeeds.networkrail.co.uk). On the [My Feeds](https://publicdatafeeds.networkrail.co.uk/ntrod/myFeeds) page, subscribe to train movements (all TOCs), TD (all signalling areas), SCHEDULE, VSTP and All Reference Data. The service is limited to 1,000 users, first come first served.
 2. Copy `.env.example` to `.env` and fill in `NROD_USERNAME` and `NROD_PASSWORD`.
 3. Run:
 
@@ -82,7 +82,7 @@ Demo mode needs no account. It **simulates** National Rail (about 200 trains on 
    npm run live
    ```
 
-On first start the server downloads, with the same account, the CORPUS location codes and today's full timetable (~140 MB, a few seconds) into `state/`. It refreshes the timetable every night. Within a minute or two hundreds of real trains are on the map, and it keeps filling as trains report.
+On first start the server downloads, with the same account, the CORPUS location codes, SMART (which train describer steps make which TRUST reports) and today's full timetable (~140 MB, a few seconds) into `state/`. It refreshes the timetable every night. Within a minute or two hundreds of real trains are on the map, and it keeps filling as trains report.
 
 ## 🐳 Deploy with Docker
 
@@ -94,7 +94,7 @@ docker compose up -d --build
 - Or run the published image, built for amd64 and arm64 from every push to `main`: `simpleapples/every-train:latest` on Docker Hub (also tagged with the short commit).
 - Always runs live data, whatever `FEED` says in `.env`.
 - Change the port with `HOST_PORT=8080 docker compose up -d`.
-- The timetable, CORPUS and the trains on the map live in the `state` volume, so restarts and upgrades pick up where they left off.
+- The timetable, CORPUS, the trains on the map and what the server has learned (section run times, berth places) live in the `state` volume, so restarts and upgrades pick up where they left off.
 - `docker stop` lets the server save its trains first. The container has a health check on `/api/status`.
 - Behind an HTTPS reverse proxy (nginx, Caddy), don't buffer `/api/stream`: it's a long-lived Server-Sent Events connection. The server already sends `X-Accel-Buffering: no`.
 
@@ -105,6 +105,7 @@ flowchart LR
   TRUST["Network Rail TRUST<br/>train movements (STOMP)"] --> Store[TrainStore]
   SCHEDULE["Daily timetable<br/>(SCHEDULE extract)"] --> Timetable --> Store
   VSTP["Short-notice schedules<br/>(VSTP, STOMP)"] --> Timetable
+  TD["Train describer<br/>berth steps (STOMP)"] --> Store
   TfLAPI["TfL Unified API<br/>arrivals + line status"] --> Tracker[TflTracker]
   NUMBAT[("TfL NUMBAT<br/>typical train loads")] --> Tracker
   OSM[("Rail graph from<br/>OpenStreetMap")] --> Paths["A* track paths"]
@@ -115,6 +116,7 @@ flowchart LR
 ```
 
 - **No public feed gives GPS positions.** Network Rail's TRUST feed reports a train each time it passes a timing point: when, how late, which timing point is next, and how many minutes away. The server keeps one *segment* per train (from, to, departure time, running time). Once trains of the same kind have run a section a few times, its running time is halfway between the timetable's and what they usually take. TRUST cuts its times down to the minute, so a train is drawn from half a minute after its report's time. `/api/status` shows how far off these timings turned out over the last hour, under `stats.predictions`. The browser fetches the track between the two points and slides the train along it, so the server pushes changes, not positions.
+- **The train describer is being learned, not yet drawn.** Network Rail's TD feed reports each signal berth a train steps into, about every 40 seconds while it runs, but not where the berths are. Live mode keeps each step with the train on the map whose headcode it carries. It times both ends of each run to the second from SMART, Network Rail's table of which steps make which TRUST reports. From that it learns where along the section each step happens: the median over the trains that made it. Headcodes repeat around the country, so a step only counts if its TD area is tied by SMART to a place near the section (or the train is the only one with that headcode near it). The map does not use these places yet. `stats.berths` in `/api/status` scores how close each train would have been drawn, against the describer's own time for getting there, had it been put back on its last placed step before the one it got there by. `TD=off` leaves the feed alone.
 - **Each train is matched to its schedule.** Live mode reads Network Rail's daily full timetable extract and keeps only today's ~25,000 schedules (about 15 MB in memory). A train is matched by the schedule id in its activation message; a train already running when the server starts is matched by headcode, place and planned time. Schedules made at short notice (engineering trains, extra freight) arrive on the VSTP feed and are merged in as they come, and kept across restarts.
 - **TfL gives predictions, not positions.** For each train the Unified API says how many seconds it is from each upcoming station. The previous station comes from the line's station order. The speed comes from the gaps between predictions, and the position from how much of the section is left. DLR predictions carry no train numbers, so DLR trains are inferred from per-station predictions.
 - **Track geometry is built from OpenStreetMap.** The national network comes from OpenFreeMap vector tiles, and TfL lines from OSM route relations, one graph per line. Junctions are rebuilt by joining line ends within 25 m.
@@ -165,7 +167,7 @@ npm run data:audit      # check positions against the timetable and the track
 ## 🛣️ Roadmap
 
 - [x] VSTP feed, for same-day extra trains
-- [ ] TD (Train Describer) for signal-berth precision, one area at a time
+- [ ] TD (Train Describer) for signal-berth precision: berth places are learned (`stats.berths`); next, drawing trains from them
 - [ ] Darwin, for predicted delays, platforms and cancellations
 - [ ] Only send trains in the viewport
 - [ ] Replay a day

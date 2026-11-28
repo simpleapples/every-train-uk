@@ -4,14 +4,18 @@
 // drawn train and the real one were when it got there.
 //
 // Each run is also scored for the other ways the map could have timed it (the
-// timetable's running time alone, the median of recent runs alone), so the
-// status shows which would have been closer over the same runs.
+// timetable's running time alone, the median of recent runs alone; or, against
+// train describer times, putting the train back on the berth steps it made),
+// so the status shows which would have been closer over the same runs.
 //
 // Report times are whole minutes, so a single run's error is rough by up to a
 // minute either way; over many runs the comparison holds.
 
-/** The ways a run is timed: as drawn, and each source on its own. */
-export type Timing = 'shown' | 'timetable' | 'learned';
+/**
+ * The ways a run is timed: as drawn, each source on its own, and as drawn but
+ * put back on the last berth step it made with a learned place.
+ */
+export type Timing = 'shown' | 'timetable' | 'learned' | 'fixed';
 
 export interface ScoredRun {
   /** When the train reached the point (ms since epoch). */
@@ -45,7 +49,7 @@ export interface PredictionSummary {
   /** Reports from somewhere else than where the train was drawn running to. */
   elsewhere: number;
   shown?: TimingScore;
-  /** Over the runs a learned time was known for, each timing on its own. */
+  /** Over the runs every compared timing was known for: each, and as drawn. */
   compared?: { runs: number } & Partial<Record<Timing, TimingScore>>;
 }
 
@@ -58,9 +62,15 @@ const SUMMARY_EVERY_MS = 30_000;
 export const LONG_RUN_M = 8000;
 
 export class PredictionErrors {
+  #compare: readonly Timing[];
   #runs: ScoredRun[] = [];
   #elsewhere: number[] = [];
   #summary?: { now: number; value: PredictionSummary };
+
+  /** `compare`: the timings set against the one drawn, over the runs that have them all. */
+  constructor(compare: readonly Timing[] = ['timetable', 'learned']) {
+    this.#compare = compare;
+  }
 
   add(run: ScoredRun): void {
     this.#runs.push(run);
@@ -89,10 +99,10 @@ export class PredictionErrors {
     const runs = this.#runs;
     const out: PredictionSummary = { windowMin: WINDOW_MS / 60_000, runs: runs.length, elsewhere: this.#elsewhere.length };
     if (runs.length) out.shown = score(runs, 'shown');
-    const both = runs.filter((r) => r.offMs.learned !== undefined && r.offMs.timetable !== undefined);
-    if (both.length) {
-      out.compared = { runs: both.length };
-      for (const t of ['shown', 'timetable', 'learned'] as const) out.compared[t] = score(both, t);
+    const all = runs.filter((r) => this.#compare.every((t) => r.offMs[t] !== undefined));
+    if (all.length && this.#compare.length) {
+      out.compared = { runs: all.length };
+      for (const t of ['shown', ...this.#compare] as const) out.compared[t] = score(all, t);
     }
     return out;
   }
