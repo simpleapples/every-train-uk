@@ -594,7 +594,7 @@ function shortStock(stock) {
 // Locomotives by who runs them, when the timetable doesn't give a class.
 const FREIGHT_LOCO = { 'DB Cargo': '66', Freightliner: '66', 'GB Railfreight': '66', 'Direct Rail Services': '68', 'Colas Rail': '70', 'Rail Operations Group': '93' };
 const TFL_OPERATOR = { overground: 'London Overground', 'elizabeth-line': 'Elizabeth line', dlr: 'DLR' };
-const ART_SCALE = 7; // px per metre
+const ART_SCALE = 4.4; // px per metre: a 20 m car is 88 px, the train about 25 px tall
 
 /**
  * The vehicles to draw, front first, or null when the class isn't known well

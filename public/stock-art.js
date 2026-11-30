@@ -631,21 +631,34 @@
     function wagon(spec, v, h, L) {
       const deck = h - 0.25;
       let s = R(0, deck, L, 0.3, 0.04, UNDER);
-      const colors = v.colors ?? ['#3c6e91', '#b0412e', '#5d7f3c', '#8a8f96'];
+      // Shipping lines' muted colours; which box goes where varies along the train.
+      const colors = v.colors ?? ['#536f85', '#8a4c40', '#c8c2b4', '#5f6b55', '#d6d8db', '#33414e', '#9a7a4a'];
+      const pick = (n) => colors[(Math.imul(n + 1, 2654435761) >>> 0) % colors.length];
       if (spec.load === 'containers') {
-        const n = 2; const w = (L - 1.2) / n;
-        for (let i = 0; i < n; i++) {
-          const x = 0.6 + i * w;
-          s += R(x, 0.2, w - 0.2, deck - 0.2, 0.03, colors[(v.i + i) % colors.length]);
-          for (let j = 1; j < 10; j++) s += `<line x1="${(x + (j * (w - 0.2)) / 10) * k}" y1="${0.3 * k}" x2="${(x + (j * (w - 0.2)) / 10) * k}" y2="${(deck - 0.1) * k}" stroke="#000" stroke-opacity=".15" stroke-width="${(0.06 * k).toFixed(2)}"/>`;
+        // A flat wagon: its frame, then two 40 ft boxes, standard or high cube, now and then a slot empty.
+        s = R(0.2, deck - 0.05, L - 0.4, 0.35, 0.04, UNDER) + R(0.2, deck + 0.3, L - 0.4, 0.08, 0, '#1d2126');
+        const w = (L - 1.0) / 2;
+        for (let i = 0; i < 2; i++) {
+          const n = (v.i ?? 0) * 2 + i;
+          if (n % 9 === 7) continue;
+          const x = 0.5 + i * w;
+          const top = n % 3 === 0 ? 0.25 : 0.55;
+          const col = pick(n);
+          s += R(x + 0.1, top, w - 0.2, deck - 0.05 - top, 0.04, col);
+          s += R(x + 0.1, top, w - 0.2, 0.12, 0.02, '#000', 'opacity=".18"');
+          for (let j = 1; j < 16; j++) {
+            const lx = (x + 0.1 + (j * (w - 0.2)) / 16) * k;
+            s += `<line x1="${lx.toFixed(2)}" y1="${((top + 0.18) * k).toFixed(2)}" x2="${lx.toFixed(2)}" y2="${((deck - 0.12) * k).toFixed(2)}" stroke="#000" stroke-opacity=".09" stroke-width="${(0.05 * k).toFixed(2)}"/>`;
+          }
+          s += R(x + 0.1 + (i ? w - 0.55 : 0.05), top + 0.15, 0.4, deck - top - 0.35, 0.02, '#000', 'opacity=".12"');
         }
       } else if (spec.load === 'hopper') {
-        s += `<path d="${P(`M0.4,0.3 L${L - 0.4},0.3 L${L - 0.4},${deck - 0.6} L${L - 2.5},${deck} L2.5,${deck} L0.4,${deck - 0.6} Z`)}" fill="${colors[1]}"/>`;
+        s += `<path d="${P(`M0.4,0.5 L${L - 0.4},0.5 L${L - 0.4},${deck - 0.6} L${L - 2.5},${deck} L2.5,${deck} L0.4,${deck - 0.6} Z`)}" fill="${v.op === 'Freightliner' ? '#6c7a6e' : '#7d6a5a'}"/>`;
         for (let j = 1; j < 6; j++) s += R((j * L) / 6 - 0.06, 0.35, 0.12, deck - 1.0, 0, '#000', 'opacity=".2"');
       } else if (spec.load === 'tank') {
         s += R(0.8, 0.5, L - 1.6, deck - 0.6, (deck - 0.6) / 2 / 1, '#1f2328') + R(L / 2 - 0.4, 0.3, 0.8, 0.25, 0.05, '#1f2328');
       } else {
-        s += R(0.4, 0.2, L - 0.8, deck - 0.2, 0.08, colors[0]);
+        s += R(0.4, 0.4, L - 0.8, deck - 0.4, 0.08, '#6f7a84');
         s += R(L / 2 - 1.2, 0.4, 2.4, deck - 0.6, 0.04, '#000', 'opacity=".12"');
       }
       const inset = 2.6;
