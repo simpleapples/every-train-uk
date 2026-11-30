@@ -10,8 +10,8 @@
 // and ending standing or running through), as those shape where a train is
 // by when.
 //
-// Nothing on the map uses these yet: the status scores how close a train
-// would have been drawn had it been put back on each step it made.
+// The map puts a train back on each step it makes that has a place here
+// (trainStore.ts), and the status scores how close that draws it.
 
 import type { BerthStep } from './smart.ts';
 

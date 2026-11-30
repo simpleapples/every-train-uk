@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PredictionErrors } from '../src/engine/predictionErrors.ts';
+import { PredictionErrors, StepErrors } from '../src/engine/predictionErrors.ts';
 
 const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
 const MIN = 60_000;
@@ -52,5 +52,23 @@ describe('PredictionErrors', () => {
     expect(s.compared?.runs).toBe(1);
     expect(s.compared?.fixed?.minutesOff.p50).toBe(0.5);
     expect(s.compared).not.toHaveProperty('timetable');
+  });
+});
+
+describe('StepErrors', () => {
+  it('spreads how far off trains were drawn at their steps, as drawn and from TRUST alone, over the hour', () => {
+    const now = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const errors = new StepErrors();
+    errors.add(now - 2 * 60 * 60_000, 9000, 9000, 20_000);
+    errors.add(now - 60_000, 100, 400, 5000);
+    errors.add(now - 50_000, 200, 1200, 12_000);
+    errors.add(now - 40_000, 300, 800, 12_000);
+    expect(errors.summary(now)).toEqual({
+      windowMin: 60,
+      steps: 3,
+      drawn: { kmOff: { p50: 0.2, p75: 0.2, p90: 0.2 }, longKmOff: { p50: 0.2, p75: 0.2, p90: 0.2 } },
+      unfixed: { kmOff: { p50: 0.8, p75: 0.8, p90: 0.8 }, longKmOff: { p50: 0.8, p75: 0.8, p90: 0.8 } },
+    });
+    expect(new StepErrors().summary(now)).toEqual({ windowMin: 60, steps: 0 });
   });
 });

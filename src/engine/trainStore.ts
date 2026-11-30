@@ -9,15 +9,17 @@
 //
 // In live mode the train describer's berth steps are kept with the train whose
 // headcode they carry, and learned as places along each section (see
-// berthPlaces.ts). The map does not use them yet; the status scores them.
+// berthPlaces.ts). They also draw it: a train is drawn leaving at the
+// describer's time for its report, to the second, and put back wherever a step
+// it makes on the way is learned to be, then on at the same pace.
 
 import type { FeedStatus, PlannedStop } from '../feeds/feed.ts';
 import type { ScheduleInfo, ScheduleLookup } from '../schedule/timetable.ts';
 import { type BerthPlaces, berthKey } from './berthPlaces.ts';
 import type { LocationIndex, Place } from './locations.ts';
 import { type Motion, railRates } from './motion.ts';
-import { PredictionErrors, type PredictionSummary, type ScoredRun } from './predictionErrors.ts';
-import { shareAt, timeAtShare } from './runProfile.ts';
+import { PredictionErrors, type PredictionSummary, type ScoredRun, StepErrors, type StepErrorSummary } from './predictionErrors.ts';
+import { drawnShareAt, shareAt, timeAtShare } from './runProfile.ts';
 import type { Leg, RunTimes } from './runTimes.ts';
 import type { BerthStep, Smart } from './smart.ts';
 import {
@@ -121,6 +123,25 @@ export interface BerthStats {
   };
   smartRows: number;
   places: { steps: number; placed: number; places: number };
+  /** Trains drawn from the steps they make (BERTH_FIX=off draws them from TRUST alone). */
+  fixes: {
+    on: boolean;
+    /** Runs drawn leaving at the describer's time: from TRUST's report, or a step that came after it. */
+    exactStarts: number;
+    lateStarts: number;
+    /** Steps a moving train made with a learned place on the section it is drawn on. */
+    steps: number;
+    /** Of those, left alone: further along than any train could have got since it left. */
+    tooFast: number;
+    /** And those that put it back MIN_FIX_M or more, or its arrival MIN_FIX_MS (sent to browsers). */
+    moved: number;
+  };
+  /**
+   * How far off trains were drawn at each placed step they made, just before
+   * it put them back: as the server has them (a browser takes up to about
+   * 40 seconds more to catch up), and from TRUST's reports alone.
+   */
+  atSteps: StepErrorSummary;
   /**
    * Against the train describer's time for getting there: as drawn, and put
    * back on the last placed step before it (not the step it got there by,
@@ -158,7 +179,26 @@ interface TrainRecord {
    * then recorded under, and the timetable's and the learned time, so each
    * can be scored when the train gets there.
    */
-  timing?: { leg: Leg; from: number; fromArrives: boolean; timetableMs: number; learnedMs?: number };
+  timing?: {
+    leg: Leg;
+    from: number;
+    fromArrives: boolean;
+    timetableMs: number;
+    learnedMs?: number;
+    /** When it was drawn leaving: the describer's time (`exactLeft`), else from TRUST's. */
+    left: number;
+    exactLeft: boolean;
+    /** When TRUST's report alone has it leave, for scoring how that would draw it. */
+    trustLeft: number;
+    /**
+     * When it is scored as drawn leaving: as `departedAt`, but not put back on
+     * a step that makes a report where it runs to, which times getting there
+     * and so would score itself.
+     */
+    shownFrom: number;
+    /** The time of the last berth step it was put back on. */
+    fixedAt?: number;
+  };
   /** From the activation message: which schedule, starting which day. */
   uid?: string;
   runDate?: string;
@@ -211,6 +251,13 @@ const AREA_REACH_M = 20_000;
 const STEP_MARGIN_MS = 3000;
 // Shorter than this between the describer's times for leaving and arriving is a bad match.
 const MIN_PLACED_RUN_MS = 20_000;
+// A berth step puts a train back only if that moves it at least this far: a
+// smaller correction is not worth sending to every browser. Unless it moves
+// when the train gets there by at least this much (slowing for a stop, a few
+// metres can be many seconds). Most steps clear one or the other: pushes are
+// mostly TRUST's reports and TfL's predictions, not these.
+const MIN_FIX_M = 50;
+const MIN_FIX_MS = 5000;
 
 // Headcode first digit 0/3/4/5/6/7/8 is light engines, empty stock or freight.
 const NON_PASSENGER_CLASSES = new Set(['0', '3', '4', '5', '6', '7', '8']);
@@ -272,8 +319,14 @@ export class TrainStore {
   #unclaimed = new Map<string, BerthStep[]>();
   #byHeadcode = new Map<string, Set<string>>();
   #indexedAs = new Map<string, string>();
-  #berthStats = { steps: { received: 0, kept: 0, sharedHeadcode: 0, farAway: 0 }, runs: { ended: 0, exactStart: 0, exactEnd: 0, learned: 0, untrustedSteps: 0 } };
+  #berthStats = {
+    steps: { received: 0, kept: 0, sharedHeadcode: 0, farAway: 0 },
+    runs: { ended: 0, exactStart: 0, exactEnd: 0, learned: 0, untrustedSteps: 0 },
+    fixes: { exactStarts: 0, lateStarts: 0, steps: 0, tooFast: 0, moved: 0 },
+  };
   #berthPredictions = new PredictionErrors(['fixed']);
+  #stepErrors = new StepErrors();
+  #fixing = true;
 
   constructor(
     locations: LocationIndex,
@@ -352,7 +405,13 @@ export class TrainStore {
       list.push(step);
       if (list.length > MAX_STEPS) list.splice(0, list.length - MAX_STEPS);
       stats.kept++;
+      this.#fix(this.#trains.get(id)!, step);
     }
+  }
+
+  /** Live mode: whether berth steps draw trains (on by default), or are only learned and scored. */
+  setBerthFixes(on: boolean): void {
+    this.#fixing = on;
   }
 
   /** Live mode: which berth steps make which TRUST events (SMART), for the describer's times of TRUST's reports. */
@@ -421,6 +480,8 @@ export class TrainStore {
           runs: { ...this.#berthStats.runs },
           smartRows: this.#smart?.size ?? 0,
           places: this.#berthPlaces.stats,
+          fixes: { on: this.#fixing, ...this.#berthStats.fixes },
+          atSteps: this.#stepErrors.summary(now),
           predictions: this.#berthPredictions.summary(now),
         },
       }),
@@ -559,15 +620,6 @@ export class TrainStore {
       rec.timing = undefined;
       rec.view = { ...base, state: 'terminated', to: null, runMs: 0, speedKmh: 0 };
     } else if (running && next && next.key !== here.key && runMin > 0) {
-      // From an unplaced junction the train is drawn from the last place we
-      // can draw: time the run from when it left there (not from the
-      // junction), so it carries on instead of jumping back, at a true speed.
-      let departedAt = happened;
-      if (!placed) {
-        const left = rec.history.findLast((h) => h.key === here.key);
-        const leftAt = left?.dep ?? left?.arr;
-        departedAt = Math.min(happened, leftAt !== undefined ? leftAt + ROUNDED_DOWN_MS : rec.view?.state === 'moving' ? rec.view.departedAt : happened);
-      }
       const section = this.#sectionPlan(rec, body.loc_stanox, plannedTime(body, receivedAt), next.key);
       // A late train can make up the time the timetable pads into the run
       // (but runs no faster than its plan without the padding).
@@ -588,10 +640,33 @@ export class TrainStore {
       // event types never say a train passes a place, so they can't key it).
       const leg: Leg = { from: body.loc_stanox, to: next.key, profile: profileOf(rec), startsStopped: motion.startsStopped, endsStopped: motion.endsStopped };
       const learnedMs = this.#runTimes?.estimate(leg)?.ms;
+      // From an unplaced junction the train is drawn from the last place we
+      // can draw: time the run from when it left there (not from the
+      // junction), so it carries on instead of jumping back, at a true speed.
+      let departedAt = happened;
+      if (!placed) {
+        const left = rec.history.findLast((h) => h.key === here.key);
+        const leftAt = left?.dep ?? left?.arr;
+        departedAt = Math.min(happened, leftAt !== undefined ? leftAt + ROUNDED_DOWN_MS : rec.view?.state === 'moving' ? rec.view.departedAt : happened);
+      }
+      const trustLeft = departedAt;
+      // The second it happened, from the berth step SMART says makes this report.
+      const exact = placed ? this.#exactStart(id, headcode, body.loc_stanox, body.event_type === 'ARRIVAL', at, motion.startsStopped) : undefined;
+      if (exact !== undefined) departedAt = exact;
       // Halfway between the two: on a sample of runs, closer than either alone
       // (the status keeps scoring all three, so this can be checked).
-      const runMs = happened + (learnedMs === undefined ? timetableMs : (timetableMs + learnedMs) / 2) - departedAt;
-      rec.timing = { leg, from: at, fromArrives: body.event_type === 'ARRIVAL', timetableMs, ...(learnedMs !== undefined && { learnedMs }) };
+      const runMs = (exact ?? happened) + (learnedMs === undefined ? timetableMs : (timetableMs + learnedMs) / 2) - departedAt;
+      rec.timing = {
+        leg,
+        from: at,
+        fromArrives: body.event_type === 'ARRIVAL',
+        timetableMs,
+        ...(learnedMs !== undefined && { learnedMs }),
+        left: departedAt,
+        exactLeft: exact !== undefined,
+        trustLeft,
+        shownFrom: departedAt,
+      };
       rec.view = { ...base, departedAt, state: 'moving', to: next, runMs, motion, speedKmh: capped(this.#speedKmh(here.key, next.key, runMs), base.topKmh) };
     } else if (placed && !passing) {
       const toward = next && next.key !== here.key ? next.key : undefined;
@@ -601,6 +676,11 @@ export class TrainStore {
       rec.view = { ...rec.view!, ...scheduled, delayMin, reportedAt: at, measuredKmh: base.measuredKmh, measuredSection: base.measuredSection, topKmh: base.topKmh };
     }
     this.#index(rec);
+    // Steps it made on a run just planned, before TRUST's report came (TRUST lags the describer).
+    if (rec.timing && rec.timing.from === at && rec.view?.state === 'moving') {
+      const left = rec.timing.left + STEP_MARGIN_MS;
+      for (const s of (this.#steps.get(id) ?? []).filter((x) => x.time > left).sort((a, b) => a.time - b.time)) this.#fix(rec, s);
+    }
     this.#changed.add(id);
     // Removed and re-added within one push: the browser must not drop it.
     this.#removed.delete(id);
@@ -707,13 +787,12 @@ export class TrainStore {
       if (rec.history.at(-1)?.key !== t.leg.to) this.#predictions.elsewhere(at);
       return;
     }
-    // All against TRUST's times, so the half minute it cuts off comes out
-    // the same at both ends: what this can't see is the drawn train running
-    // that much ahead all the way (see ROUNDED_DOWN_MS).
-    const offMs: ScoredRun['offMs'] = { shown: happened - (was.departedAt + was.runMs), timetable: at - (t.from + t.timetableMs) };
+    // Against TRUST's time for getting there, half a minute after its stamp on
+    // average (see ROUNDED_DOWN_MS); a single run is rough by up to that much.
+    const offMs: ScoredRun['offMs'] = { shown: happened - (t.shownFrom + was.runMs), timetable: at - (t.from + t.timetableMs) };
     if (t.learnedMs !== undefined) offMs.learned = at - (t.from + t.learnedMs);
     const lengthM = this.#distance?.(was.from.key, key) ?? undefined;
-    this.#predictions.add({ at, ranMs: happened - was.departedAt, offMs, ...(lengthM && { lengthM }) });
+    this.#predictions.add({ at, ranMs: happened - t.left, offMs, ...(lengthM && { lengthM }) });
     this.#placeSteps(rec, was, t, at, arrives);
   }
 
@@ -747,7 +826,7 @@ export class TrainStore {
     const areas = new Map<string, boolean>();
     const trusted = (area: string) => areas.get(area) ?? areas.set(area, this.#areaNear(area, from, to)).get(area)!;
 
-    const offMs: ScoredRun['offMs'] = { shown: end - (was.departedAt + was.runMs) };
+    const offMs: ScoredRun['offMs'] = { shown: end - (t.shownFrom + was.runMs) };
     for (let i = made.length - 1; i >= 0; i--) {
       const s = made[i];
       // Not the step it got there by: that times the end, so it would score itself.
@@ -766,6 +845,77 @@ export class TrainStore {
       else stats.untrustedSteps++;
     }
     stats.learned++;
+  }
+
+  /**
+   * The describer's time, to the second, for the report a train is drawn
+   * leaving by: from a step of its own that SMART says makes that report,
+   * within the minute TRUST cut it down to. On its first report, the steps
+   * with its headcode that no train on the map has yet are its own (see #index).
+   */
+  #exactStart(id: string, headcode: string, stanox: string, arrives: boolean, at: number, startsStopped: boolean): number | undefined {
+    const own = this.#steps.get(id) ?? [];
+    const steps = this.#indexedAs.has(id) ? own : [...own, ...(this.#unclaimed.get(headcode) ?? [])];
+    if (!this.#fixing || !this.#smart || !steps.length) return undefined;
+    // For a train that stops there, an arrival is not its departure (nor the other way round).
+    const exact = this.#smart.exactTime(steps, stanox, arrives, at, !startsStopped);
+    if (exact !== undefined) this.#berthStats.fixes.exactStarts++;
+    return exact;
+  }
+
+  /**
+   * A berth step a moving train has just made on the section it is drawn on.
+   * If TRUST's report came before the step it left by, that step times its
+   * leaving. Otherwise, where the step is learned to be: the train is put back
+   * there (drawn as leaving that long before, at the same pace and shape of
+   * run), and how far off it was drawn there is scored, against how far
+   * TRUST's reports alone would have drawn it.
+   */
+  #fix(rec: TrainRecord, s: BerthStep): void {
+    const v = rec.view;
+    const t = rec.timing;
+    const smart = this.#smart;
+    const places = this.#berthPlaces;
+    // Only drawn from where its run is timed from: not from before an unplaced junction.
+    if (!smart || !places || v?.state !== 'moving' || !v.motion || !t || t.leg.from !== v.from.key || t.leg.to !== v.to?.key) return;
+    const stats = this.#berthStats.fixes;
+    if (this.#fixing && !t.exactLeft && t.fixedAt === undefined && smart.makesAt(s, t.leg.from)) {
+      const exact = smart.exactTime([s], t.leg.from, t.fromArrives, t.from, !t.leg.startsStopped);
+      if (exact !== undefined) {
+        rec.view = { ...v, departedAt: exact };
+        t.left = exact;
+        t.shownFrom = exact;
+        t.exactLeft = true;
+        stats.lateStarts++;
+        this.#changed.add(rec.id);
+        return;
+      }
+    }
+    if (s.time <= t.left + STEP_MARGIN_MS || s.time <= (t.fixedAt ?? -Infinity)) return;
+    const share = places.place(berthKey(t.leg, s));
+    const lengthM = share === undefined ? null : this.#distance?.(t.leg.from, t.leg.to);
+    if (share === undefined || !lengthM) return;
+    stats.steps++;
+    // Further along than any train could have got since it left: not its step, or not on this run.
+    const earliest = t.left - (t.exactLeft ? 0 : ROUNDED_DOWN_MS);
+    if (share * lengthM > (MAX_KMH / 3.6) * ((s.time - earliest) / 1000)) {
+      stats.tooFast++;
+      return;
+    }
+    const motion = v.motion;
+    // How far off it is drawn (easing off near the end, as the map draws it).
+    const off = (from: number) => Math.abs(drawnShareAt(lengthM, v.runMs, motion, s.time - from) - share) * lengthM;
+    const drawnM = off(v.departedAt);
+    this.#stepErrors.add(s.time, drawnM, off(t.trustLeft), lengthM);
+    if (!this.#fixing) return;
+    // There on its plan: it then eases off near the end as before.
+    const departedAt = s.time - timeAtShare(lengthM, v.runMs, motion, share);
+    if (drawnM < MIN_FIX_M && Math.abs(departedAt - v.departedAt) < MIN_FIX_MS) return;
+    rec.view = { ...v, departedAt };
+    if (!smart.makesAt(s, t.leg.to)) t.shownFrom = departedAt;
+    t.fixedAt = s.time;
+    stats.moved++;
+    this.#changed.add(rec.id);
   }
 
   /** Whether TD `area` could be where this train is: about its section (or where it stands). */

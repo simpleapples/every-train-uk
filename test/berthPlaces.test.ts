@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BerthPlaces, type BerthPlacesState, berthKey } from '../src/engine/berthPlaces.ts';
-import { shareAt, timeAtShare } from '../src/engine/runProfile.ts';
+import { drawnShareAt, shareAt, timeAtShare } from '../src/engine/runProfile.ts';
 
 const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
 const leg = { from: '87701', to: '86021', startsStopped: true, endsStopped: false };
@@ -79,5 +79,11 @@ describe('runProfile', () => {
       expect(shareAt(10_000, 600_000, stopToStop, timeAtShare(10_000, 600_000, stopToStop, share))).toBeCloseTo(share, 4);
     }
     expect(shareAt(10_000, 600_000, stopToStop, 700_000)).toBe(1);
+  });
+
+  it('as drawn, a run eases off over its last moments and is not there before a report says so', () => {
+    expect(drawnShareAt(10_000, 600_000, stopToStop, 300_000)).toBe(shareAt(10_000, 600_000, stopToStop, 300_000));
+    expect(drawnShareAt(10_000, 600_000, stopToStop, 590_000)).toBeLessThan(shareAt(10_000, 600_000, stopToStop, 590_000));
+    expect(drawnShareAt(10_000, 600_000, stopToStop, 700_000)).toBeLessThan(1);
   });
 });

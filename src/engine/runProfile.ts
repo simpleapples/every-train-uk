@@ -8,6 +8,7 @@ interface Plan { T: number; d: number }
 interface TrainMotionApi {
   plan(lengthM: number, runS: number, motion: Motion): Plan;
   onPlan(p: Plan, t: number): { s: number; v: number };
+  at(p: Plan, t: number): { s: number; v: number };
 }
 
 // @ts-expect-error -- a plain browser script: no types, it sets globalThis.TrainMotion.
@@ -18,6 +19,17 @@ const TM = (globalThis as unknown as { TrainMotion: TrainMotionApi }).TrainMotio
 export function shareAt(lengthM: number, runMs: number, motion: Motion, tMs: number): number {
   if (!(lengthM > 0) || !(runMs > 0)) return 0;
   const s = TM.onPlan(TM.plan(lengthM, runMs / 1000, motion), tMs / 1000).s / lengthM;
+  return Math.min(1, Math.max(0, s));
+}
+
+/**
+ * How far along (0 to 1) the map draws that run `tMs` after it started: as
+ * planned, but easing off over its last moments rather than reaching the end
+ * before a report says it has.
+ */
+export function drawnShareAt(lengthM: number, runMs: number, motion: Motion, tMs: number): number {
+  if (!(lengthM > 0) || !(runMs > 0)) return 0;
+  const s = TM.at(TM.plan(lengthM, runMs / 1000, motion), tMs / 1000).s / lengthM;
   return Math.min(1, Math.max(0, s));
 }
 

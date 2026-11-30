@@ -125,9 +125,11 @@ const tflOn = env.TFL !== 'off' && existsSync(tflFile);
 // trains run to made-up times, so they would only spoil the record).
 const runTimes = creds ? new RunTimes() : null;
 // And where along each section the train describer's berth steps are (TD=off
-// to leave the train describer feed alone).
+// to leave the train describer feed alone), which then draw the trains that
+// make them (BERTH_FIX=off to draw from TRUST alone, still learning them).
 const berthPlaces = creds && env.TD !== 'off' ? new BerthPlaces() : null;
 const store = new TrainStore(locations, operatorName, trackDistance, tflOn ? TFL_RUN_TOCS : new Set(), runTimes, berthPlaces);
+store.setBerthFixes(env.BERTH_FIX !== 'off');
 // The demo plans its own trains: where they stop and where they run through.
 if (feed.plannedStops) store.setPlannedStops(feed.plannedStops.bind(feed));
 

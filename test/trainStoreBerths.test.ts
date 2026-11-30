@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BerthPlaces, berthKey } from '../src/engine/berthPlaces.ts';
 import { LocationIndex } from '../src/engine/locations.ts';
-import { shareAt, timeAtShare } from '../src/engine/runProfile.ts';
+import { drawnShareAt, shareAt, timeAtShare } from '../src/engine/runProfile.ts';
 import { type BerthStep, Smart } from '../src/engine/smart.ts';
 import { TrainStore } from '../src/engine/trainStore.ts';
 import type { TrustMessage } from '../src/trust/types.ts';
@@ -75,14 +75,15 @@ function run(store: TrainStore, hc: string, t: number, { leaves = true, extra = 
   store.apply(movement(hc, { event_type: 'ARRIVAL', planned_event_type: 'ARRIVAL', loc_stanox: '86021', actual_timestamp: String(t + 16 * MIN), next_report_stanox: '70011' }), t + 16 * MIN + 20 * S);
 }
 
-describe('TrainStore with berth steps', () => {
-  const live = () => {
-    const places = new BerthPlaces();
-    const store = new TrainStore(index, undefined, () => 20_000, new Set(), null, places);
-    store.setSmart(smart);
-    return { store, places };
-  };
+const live = ({ fixes = true } = {}) => {
+  const places = new BerthPlaces();
+  const store = new TrainStore(index, undefined, () => 20_000, new Set(), null, places);
+  store.setSmart(smart);
+  store.setBerthFixes(fixes);
+  return { store, places };
+};
 
+describe('TrainStore with berth steps', () => {
   it('learns where each step is along the section from the trains that made it', () => {
     const { store, places } = live();
     run(store, '1S12', T0);
@@ -103,7 +104,7 @@ describe('TrainStore with berth steps', () => {
   });
 
   it('then scores how close the train would have been, put back on its last placed step but the one it got there by', () => {
-    const { store, places } = live();
+    const { store, places } = live({ fixes: false });
     for (const [i, hc] of ['1S12', '1S14', '1S16'].entries()) run(store, hc, T0 + i * 20 * MIN);
     const share = places.place(berthKey(leg, onTheWay))!;
     const t = T0 + 60 * MIN;
@@ -117,6 +118,18 @@ describe('TrainStore with berth steps', () => {
     expect(fixedMs).toBeLessThan(0);
     expect(p.compared?.fixed?.minutesOff.p50).toBeCloseTo(-fixedMs / MIN, 2);
     expect(p.compared!.fixed!.minutesOff.p50).toBeLessThan(p.compared!.shown!.minutesOff.p50);
+  });
+
+  it('drawing from the steps, scores the train as drawn up to the step that times getting there', () => {
+    const { store } = live();
+    for (const [i, hc] of ['1S12', '1S14', '1S16', '1S18'].entries()) run(store, hc, T0 + i * 20 * MIN);
+    const p = store.stats.berths!.predictions;
+    expect(p.compared?.runs).toBe(1);
+    // Put back on the step 500 s in, as the shadow score has it; the step into
+    // Stevenage puts it back too, but would score itself.
+    expect(p.compared!.shown!.minutesOff.p50).toBe(p.compared!.fixed!.minutesOff.p50);
+    expect(p.compared!.shown!.minutesOff.p50).toBeLessThan(4.25);
+    expect(p.compared!.shown!.minutesOff.p50).toBeGreaterThan(1);
   });
 
   it('scores but does not learn a run without the describer’s time for leaving', () => {
@@ -207,5 +220,129 @@ describe('TrainStore with berth steps', () => {
     store.apply(movement('1S12', { actual_timestamp: String(T0) }), T0);
     store.berthSteps([step('1S12', T0 + 30 * S, 'Q1', '0003', '0005')]);
     expect(store.stats).not.toHaveProperty('berths');
+  });
+});
+
+describe('TrainStore drawing trains from berth steps', () => {
+  const T = T0 + 3 * 60 * MIN;
+  // As if three trains had made it, `share` of the way to Stevenage.
+  const seed = (places: BerthPlaces, at: { area: string; from: string; to: string }, share: number) => {
+    for (let i = 0; i < 3; i++) places.add(berthKey(leg, at), share, T0);
+  };
+  const view = (store: TrainStore) => store.snapshot()[0];
+  const leave = (store: TrainStore, { stepFirst = true } = {}) => {
+    const out = step('1S12', T + 20 * S, 'Q1', '0001', '0003');
+    if (stepFirst) store.berthSteps([out]);
+    store.apply(movement('1S12', { actual_timestamp: String(T) }), T + 25 * S);
+    if (!stepFirst) store.berthSteps([out]);
+    store.drainChanges();
+  };
+
+  it('draws a train leaving at the describer’s time for its report', () => {
+    const { store } = live();
+    leave(store);
+    expect(view(store)).toMatchObject({ departedAt: T + 20 * S, runMs: 20 * MIN });
+    expect(store.stats.berths!.fixes).toMatchObject({ on: true, exactStarts: 1, lateStarts: 0 });
+  });
+
+  it('and from the step it left by when that comes after TRUST’s report', () => {
+    const { store } = live();
+    store.apply(movement('1S12', { actual_timestamp: String(T) }), T + 5 * S);
+    expect(view(store).departedAt).toBe(T + 30 * S);
+    store.drainChanges();
+    store.berthSteps([step('1S12', T + 20 * S, 'Q1', '0001', '0003')]);
+    expect(view(store).departedAt).toBe(T + 20 * S);
+    expect(store.drainChanges().upserts.map((v) => v.id)).toEqual(['871S12MO31']);
+    expect(store.stats.berths!.fixes).toMatchObject({ exactStarts: 0, lateStarts: 1 });
+  });
+
+  it('puts a train held on the way back where its step is, then on at the same pace', () => {
+    const { store, places } = live();
+    seed(places, onTheWay, 0.5);
+    leave(store);
+    // Halfway, 15 minutes into a run drawn to take 20.
+    const at = T + 15 * MIN;
+    store.berthSteps([step('1S12', at, onTheWay.area, onTheWay.from, onTheWay.to)]);
+    const v = view(store);
+    expect(v.runMs).toBe(20 * MIN);
+    expect(shareAt(20_000, 20 * MIN, motion, at - v.departedAt)).toBeCloseTo(0.5, 4);
+    // And on from there in the time the rest of the run was drawn to take.
+    expect(v.departedAt + v.runMs - at).toBeCloseTo(20 * MIN - timeAtShare(20_000, 20 * MIN, motion, 0.5), -1);
+    expect(store.drainChanges().upserts).toHaveLength(1);
+    const b = store.stats.berths!;
+    expect(b.fixes).toMatchObject({ steps: 1, tooFast: 0, moved: 1 });
+    // How far ahead it was drawn there; TRUST alone would have had it leave 10 s later.
+    const off = (left: number) => Math.abs(drawnShareAt(20_000, 20 * MIN, motion, at - left) - 0.5) * 20;
+    expect(b.atSteps.steps).toBe(1);
+    expect(b.atSteps.drawn!.kmOff.p50).toBeCloseTo(off(T + 20 * S), 2);
+    expect(b.atSteps.unfixed!.kmOff.p50).toBeCloseTo(off(T + 30 * S), 2);
+    // Nearly 5 km ahead of where it was, on a 20 km section.
+    expect(b.atSteps.drawn!.longKmOff!.p50).toBeGreaterThan(4.5);
+  });
+
+  it('puts a train back on a step it made before TRUST’s report of its leaving came', () => {
+    const { store, places } = live();
+    seed(places, onTheWay, 0.5);
+    store.berthSteps([step('1S12', T + 20 * S, 'Q1', '0001', '0003')]);
+    store.apply(movement('1S12', { actual_timestamp: String(T) }), T + 25 * S);
+    store.apply(movement('1S12', { event_type: 'ARRIVAL', planned_event_type: 'ARRIVAL', loc_stanox: '86021', actual_timestamp: String(T + 20 * MIN), next_report_stanox: '70011' }), T + 20 * MIN);
+    // From Stevenage on to Hitchin: TRUST's report of it leaving comes after its first step on the way.
+    const leg2 = { from: '86021', to: '86031', startsStopped: true, endsStopped: true };
+    for (let i = 0; i < 3; i++) places.add(berthKey(leg2, { area: 'Z8', from: '2001', to: '2003' }), 0.1, T0);
+    const at = T + 22 * MIN;
+    store.berthSteps([step('1S12', at + 90 * S, 'Z8', '2001', '2003')]);
+    store.apply(movement('1S12', { loc_stanox: '86021', next_report_stanox: '86031', next_report_run_time: '5', actual_timestamp: String(at) }), at + 100 * S);
+    const v = view(store);
+    expect(v.to?.key).toBe('86031');
+    expect(shareAt(20_000, v.runMs, v.motion!, at + 90 * S - v.departedAt)).toBeCloseTo(0.1, 4);
+    expect(store.stats.berths!.fixes).toMatchObject({ steps: 1, moved: 1 });
+  });
+
+  it('leaves a train where it is drawn when the step is within MIN_FIX_M of it', () => {
+    const { store, places } = live();
+    const at = T + 500 * S;
+    // 40 m further on than it is drawn: a second or two.
+    seed(places, onTheWay, shareAt(20_000, 20 * MIN, motion, at - (T + 20 * S)) + 0.002);
+    leave(store);
+    store.berthSteps([step('1S12', at, onTheWay.area, onTheWay.from, onTheWay.to)]);
+    expect(view(store).departedAt).toBe(T + 20 * S);
+    expect(store.drainChanges().upserts).toHaveLength(0);
+    expect(store.stats.berths!.fixes).toMatchObject({ steps: 1, moved: 0 });
+  });
+
+  it('puts back a train slow to get in, though only by metres, as it moves its arrival', () => {
+    const { store, places } = live();
+    // 40 m short of Stevenage, a minute after the run was drawn to end.
+    seed(places, onTheWay, 0.998);
+    leave(store);
+    const at = T + 20 * S + 21 * MIN;
+    store.berthSteps([step('1S12', at, onTheWay.area, onTheWay.from, onTheWay.to)]);
+    const v = view(store);
+    expect(v.departedAt + v.runMs).toBeCloseTo(at + 20 * MIN - timeAtShare(20_000, 20 * MIN, motion, 0.998), -2);
+    expect(store.stats.berths!.fixes).toMatchObject({ steps: 1, moved: 1 });
+    expect(store.stats.berths!.atSteps.drawn!.kmOff.p50).toBeLessThan(0.15);
+  });
+
+  it('does not put a train further on than it could have got since it left', () => {
+    const { store, places } = live();
+    seed(places, onTheWay, 0.9);
+    leave(store);
+    // 18 km in a minute.
+    store.berthSteps([step('1S12', T + 80 * S, onTheWay.area, onTheWay.from, onTheWay.to)]);
+    expect(view(store).departedAt).toBe(T + 20 * S);
+    expect(store.stats.berths!.fixes).toMatchObject({ steps: 1, tooFast: 1, moved: 0 });
+    expect(store.stats.berths!.atSteps.steps).toBe(0);
+  });
+
+  it('with BERTH_FIX off, draws from TRUST alone but still scores the steps', () => {
+    const { store, places } = live({ fixes: false });
+    seed(places, onTheWay, 0.5);
+    leave(store);
+    expect(view(store).departedAt).toBe(T + 30 * S);
+    store.berthSteps([step('1S12', T + 15 * MIN, onTheWay.area, onTheWay.from, onTheWay.to)]);
+    expect(view(store).departedAt).toBe(T + 30 * S);
+    const b = store.stats.berths!;
+    expect(b.fixes).toMatchObject({ on: false, exactStarts: 0, steps: 1, moved: 0 });
+    expect(b.atSteps.drawn).toEqual(b.atSteps.unfixed);
   });
 });

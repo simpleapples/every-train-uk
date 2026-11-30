@@ -135,3 +135,57 @@ function spread(xs: number[]): Spread {
   const at = (p: number) => (s.length ? Math.round(s[Math.floor((s.length - 1) * p)] * 100) / 100 : 0);
   return { p50: at(0.5), p75: at(0.75), p90: at(0.9) };
 }
+
+/**
+ * How far from each berth step with a learned place the train making it was
+ * drawn, just before the step put it back there: on the way, where most of
+ * its time goes, rather than only when it gets to the end.
+ */
+export interface StepErrorSummary {
+  windowMin: number;
+  steps: number;
+  /** As the map drew it (after any earlier step put it back). */
+  drawn?: { kmOff: Spread; longKmOff?: Spread };
+  /** As TRUST's reports alone would have drawn it. */
+  unfixed?: { kmOff: Spread; longKmOff?: Spread };
+}
+
+interface StepError {
+  at: number;
+  drawnM: number;
+  unfixedM: number;
+  long: boolean;
+}
+
+// A busy hour is about 80,000 such steps.
+const MAX_STEPS = 150_000;
+
+export class StepErrors {
+  #steps: StepError[] = [];
+  #summary?: { now: number; value: StepErrorSummary };
+
+  /** A step `lengthM` into a section: how far off (m) the train was drawn there, and would have been from TRUST alone. */
+  add(at: number, drawnM: number, unfixedM: number, lengthM: number): void {
+    this.#steps.push({ at, drawnM, unfixedM, long: lengthM >= LONG_RUN_M });
+    if (this.#steps.length > MAX_STEPS) this.#steps.splice(0, this.#steps.length - MAX_STEPS);
+  }
+
+  /** Over the hour before `now` (as of up to SUMMARY_EVERY_MS earlier). */
+  summary(now: number): StepErrorSummary {
+    const last = this.#summary;
+    if (last && now >= last.now && now - last.now < SUMMARY_EVERY_MS) return last.value;
+    const since = now - WINDOW_MS;
+    this.#steps = this.#steps.filter((s) => s.at >= since);
+    const steps = this.#steps;
+    const value: StepErrorSummary = { windowMin: WINDOW_MS / 60_000, steps: steps.length };
+    if (steps.length) {
+      const long = steps.filter((s) => s.long);
+      const km = (xs: StepError[], key: 'drawnM' | 'unfixedM') => spread(xs.map((s) => s[key] / 1000));
+      for (const [name, key] of [['drawn', 'drawnM'], ['unfixed', 'unfixedM']] as const) {
+        value[name] = { kmOff: km(steps, key), ...(long.length && { longKmOff: km(long, key) }) };
+      }
+    }
+    this.#summary = { now, value };
+    return value;
+  }
+}

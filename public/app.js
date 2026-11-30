@@ -310,10 +310,53 @@ function sectionOf(t) {
  * train the server gives no motion for: drawn at one speed.
  */
 function progressOf(t, now, lengthM) {
-  const elapsedMs = now - t.departedAt;
+  const { elapsedMs, catchingUp } = clockOf(t, now);
   if (!t.motion || !(lengthM > 0) || !(t.runMs > 0)) return { f: Math.min(1, Math.max(0, elapsedMs / t.runMs)), v: null };
-  const { s, v } = TrainMotion.at(TrainMotion.plan(lengthM, t.runMs / 1000, t.motion), elapsedMs / 1000);
-  return { f: Math.min(1, Math.max(0, s / lengthM)), v };
+  const plan = TrainMotion.plan(lengthM, t.runMs / 1000, t.motion);
+  const { s, v } = TrainMotion.at(plan, elapsedMs / 1000);
+  // Catching up, it is drawn slower or faster than the train is going: its speed is the real one's.
+  return { f: Math.min(1, Math.max(0, s / lengthM)), v: catchingUp ? TrainMotion.at(plan, (now - t.departedAt) / 1000).v : v };
+}
+
+// A train put back or forward on the section it is already on (by a berth
+// step the train describer saw it make, the second of two reports passing one
+// place, or TfL's next prediction) is not slid there: its clock runs slower or
+// faster until it is where it should be, over about CATCH_UP_MS (about the time
+// to its next berth step, so one that keeps running slower than planned is
+// drawn at its own steady pace). One drawn too far ahead for that creeps on at
+// MIN_RATE of its pace (never stopping, never going back) until the real one
+// is level with it. A correction of more than CATCH_UP_MAX_MS slides, like a
+// new report.
+const CATCH_UP_MS = 40_000;
+const CATCH_UP_MAX_MS = 45_000;
+const MIN_RATE = 0.3;
+// Train id -> { departedAt, at, elapsedMs, rate, until } while its clock catches up.
+const clocks = new Map();
+
+/** How long into its run a train is drawn (ms), and whether its clock is catching up. */
+function clockOf(t, now) {
+  const c = clocks.get(t.id);
+  if (c && c.departedAt === t.departedAt && now < c.until) return { elapsedMs: c.elapsedMs + c.rate * (now - c.at), catchingUp: true };
+  if (c) clocks.delete(t.id);
+  return { elapsedMs: now - t.departedAt, catchingUp: false };
+}
+
+/** Whether a new view of a train only moves it along the run it was already drawn on. */
+function sameRun(old, t) {
+  return old.state === 'moving' && t.state === 'moving' && old.from.key === t.from.key && old.to?.key === t.to?.key
+    && old.runMs === t.runMs && old.departedAt !== t.departedAt;
+}
+
+/** Starts a train's clock catching up from where it was drawn to where its new view puts it. */
+function catchUp(old, t, now) {
+  const drawn = clockOf(old, now).elapsedMs;
+  const gap = now - t.departedAt - drawn;
+  // A slide starts from where it is drawn, catching up or not (the new view drops the old clock).
+  if (Math.abs(gap) > CATCH_UP_MAX_MS) return startBlend(old, t, now);
+  if (Math.abs(gap) < 1) return;
+  const rate = Math.max(MIN_RATE, 1 + gap / CATCH_UP_MS);
+  // Level when drawn + rate·x = target + x.
+  clocks.set(t.id, { departedAt: t.departedAt, at: now, elapsedMs: drawn, rate, until: now + gap / (rate - 1) });
 }
 
 // A new report can put a train somewhere else than it was drawn (it ran
@@ -1564,6 +1607,7 @@ function connect() {
     setClock(d.serverTime);
     trains.clear();
     blends.clear();
+    clocks.clear();
     for (const t of d.trains) trains.set(t.id, t);
     for (const id of headings.keys()) if (!trains.has(id)) headings.delete(id);
     applyStatus(d.status);
@@ -1576,11 +1620,15 @@ function connect() {
       trains.delete(id);
       headings.delete(id);
       blends.delete(id);
+      clocks.delete(id);
     }
     const now = serverNow();
     for (const t of d.upserts) {
       const old = trains.get(t.id);
-      if (old && visible(old)) startBlend(old, t, now);
+      if (old && visible(old)) {
+        if (sameRun(old, t)) catchUp(old, t, now);
+        else startBlend(old, t, now);
+      }
       trains.set(t.id, t);
     }
     if (!selectedId) return;
