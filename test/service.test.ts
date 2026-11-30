@@ -8,6 +8,7 @@ describe('describeService', () => {
   it('names the unit class from the timing load, with top speed and facilities', () => {
     expect(describeService(info('VT', { power: 'EMU', timingLoad: '390', speed: '125', seating: 'B', catering: 'T', reservations: 'S' }))).toEqual({
       stock: 'Class 390 Pendolino',
+      drawClass: '390',
       kind: 'high-speed',
       traction: 'electric',
       maxMph: 125,
@@ -69,5 +70,16 @@ describe('describeService', () => {
   it('says nothing without codes', () => {
     expect(describeService(info('GR'))).toBeUndefined();
     expect(describeService(undefined)).toBeUndefined();
+  });
+
+  it('says which class to draw: its own, one of a group that looks alike, or none', () => {
+    const draw = (c: ServiceCodes) => describeService(info('ZZ', c))?.drawClass;
+    expect(draw({ power: 'EMU', timingLoad: '377' })).toBe('377');
+    expect(draw({ power: 'DMU', timingLoad: 'S' })).toBe('150');
+    expect(draw({ power: 'DMU', timingLoad: 'V' })).toBe('220');
+    // 158, 168, 170 and 175 look nothing alike.
+    expect(draw({ power: 'DMU', timingLoad: 'E' })).toBeUndefined();
+    expect(draw({ power: 'HST' })).toBe('43');
+    expect(draw({ power: 'D', timingLoad: '1600' })).toBeUndefined();
   });
 });

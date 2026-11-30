@@ -11,6 +11,12 @@ export interface ServiceDetails {
   /** What to draw: a high-speed train, a multiple unit, or a locomotive and what it hauls. */
   kind?: 'high-speed' | 'unit' | 'loco' | 'tube';
   traction?: 'electric' | 'diesel';
+  /**
+   * The class the page draws the train as: its own number, the first of a
+   * group of classes that look alike, 43 for a High Speed Train, or a Tube
+   * stock. Unset when the class is not known well enough to draw.
+   */
+  drawClass?: string;
   /** Electric from a third (or fourth) rail only: no pantograph. */
   thirdRail?: boolean;
   /** Timetabled maximum speed. */
@@ -78,6 +84,12 @@ const RESERVATIONS: Record<string, Feature> = {
 
 // Electric units that only pick up from a third rail (Southern region, Merseyrail, Island Line).
 const THIRD_RAIL = /^(375|376|377|444|450|455|456|458|465|466|483|484|507|508|701|707|777)$/;
+// Groups of classes that look alike enough to draw as their first; the others
+// ("158/168/170/175") are not drawn as any one of them.
+const DRAW_GROUPS: Record<string, string> = { '150/153/155/156': '150', '165/166': '165', '220/221': '220' };
+const drawClassOf = (cls: string | undefined, power: string | undefined) =>
+  power === 'HST' ? '43' : cls && (/^\d{3}$/.test(cls) ? cls : DRAW_GROUPS[cls]);
+
 // Classes drawn with a streamlined nose.
 const HIGH_SPEED = /^(220|221|222|373|374|390|395|80\d|810|220\/221)$/;
 
@@ -94,6 +106,7 @@ export function describeService(info: ScheduleInfo | undefined): ServiceDetails 
   const cls = classOf(c);
   const details: ServiceDetails = {
     stock: cls ? classLabel(cls, info.atoc) : c.power && POWER[c.power],
+    drawClass: drawClassOf(cls, c.power),
     kind: c.power === 'HST' || (cls && HIGH_SPEED.test(cls)) ? 'high-speed' : hauled || c.power === 'EML' ? 'loco' : c.power ? 'unit' : undefined,
     traction: c.power === 'E' || c.power === 'EMU' || c.power === 'EML' ? 'electric' : c.power ? 'diesel' : undefined,
     thirdRail: cls && THIRD_RAIL.test(cls) ? true : undefined,

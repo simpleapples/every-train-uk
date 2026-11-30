@@ -589,14 +589,68 @@ function shortStock(stock) {
   return words.length ? `Class ${words.join(' ')}` : stock;
 }
 
+// ---- The train itself, side on: its class, in its operator's colours (stock-art.js) ----
+
+// Locomotives by who runs them, when the timetable doesn't give a class.
+const FREIGHT_LOCO = { 'DB Cargo': '66', Freightliner: '66', 'GB Railfreight': '66', 'Direct Rail Services': '68', 'Colas Rail': '70', 'Rail Operations Group': '93' };
+const TFL_OPERATOR = { overground: 'London Overground', 'elizabeth-line': 'Elizabeth line', dlr: 'DLR' };
+const ART_SCALE = 7; // px per metre
+
+/**
+ * The vehicles to draw, front first, or null when the class isn't known well
+ * enough. A unit's usual length (the timetable doesn't say how many are
+ * coupled); a hauled train's locomotive by operator, its coaches or, for
+ * freight, wagons by its headcode and as many as its weight suggests.
+ */
+function vehiclesOf(t, s) {
+  const A = window.StockArt;
+  if (!A || !s) return null;
+  const op = t.mode ? TFL_OPERATOR[t.mode] ?? t.operator : t.operator;
+  const cls = s.drawClass;
+  if (cls === '43') {
+    const coaches = op === 'ScotRail' || op === 'GWR' ? 4 : 7;
+    return [{ cls, cab: true, op }, ...Array.from({ length: coaches }, () => ({ cls: 'mk3', op })), { cls, cab: true, flip: true, rear: true, op }];
+  }
+  if (cls && A.CLASSES[cls]) return A.unitOf(cls, undefined, op);
+  if (s.kind !== 'loco') return null;
+  const electric = s.traction === 'electric';
+  if (t.freight) {
+    const loco = electric ? '90' : FREIGHT_LOCO[op] ?? '66';
+    const kind = (t.headcode ?? '')[0];
+    if (kind === '0') return [{ cls: loco, cab: true, op }]; // running light
+    const n = Math.max(1, Math.min(24, Math.round((s.tonnes ?? 900) / 75)));
+    const wagon = (i) => (kind === '6' ? (i % 2 ? 'tank' : 'hopper') : kind === '7' ? 'hopper' : kind === '3' ? 'box' : 'intermodal');
+    return [{ cls: loco, cab: true, op }, ...Array.from({ length: n }, (_, i) => ({ cls: wagon(i), op }))];
+  }
+  const coaches = (c, n) => Array.from({ length: n }, () => ({ cls: c, op }));
+  if (op === 'Caledonian Sleeper') return [{ cls: '92', cab: true, op }, ...coaches('mk5sleeper', 6), ...coaches('mk5', 2)];
+  if (op === 'Chiltern Railways') return [{ cls: '68', cab: true, op }, ...coaches('mk3', 5), { cls: 'mk3dvt', cab: true, flip: true, op }];
+  if (op === 'Transport for Wales') return [{ cls: '67', cab: true, op }, ...coaches('mk4', 4), { cls: 'mk3dvt', cab: true, flip: true, op }];
+  if (op === 'LNER') return [{ cls: '91', cab: true, op }, ...coaches('mk4', 9), { cls: 'mk3dvt', cab: true, flip: true, op }];
+  return [{ cls: electric ? '90' : '67', cab: true, op }, ...coaches('mk3', 4)];
+}
+
+/** The whole train, side on, in a strip that scrolls sideways when it's long. */
+function artHtml(t, s) {
+  const vehicles = vehiclesOf(t, s);
+  if (!vehicles) return '';
+  try {
+    const label = `${s.stock ?? 'Train'}, drawn as ${vehicles.length} ${vehicles.length === 1 ? 'vehicle' : 'vehicles'}`;
+    return `<div class="art-strip" role="img" aria-label="${escapeHtml(label)}">${window.StockArt.drawTrain(vehicles, { scale: ART_SCALE })}</div>`;
+  } catch {
+    return '';
+  }
+}
+
 /** One line under the route: a small side view, class, top speed, facilities. */
-function metaHtml(t, s) {
+function metaHtml(t, s, drawn = false) {
   if (!s) return '';
   const color = badgeOf(t).color;
   // Each item brings the "·" before it; .m-list hides the one starting a line,
   // so a wrapped line never ends or starts with a dot.
   const items = [];
-  if (s.kind) items.push(`<span class="m-item m-art"><svg class="mini-art" viewBox="0 0 112 26" style="color:${escapeHtml(color)}" aria-hidden="true"><g fill="currentColor">${trainArt(s, t.freight)}</g></svg></span>`);
+  // The small generic view only when the train isn't drawn in full below.
+  if (s.kind && !drawn) items.push(`<span class="m-item m-art"><svg class="mini-art" viewBox="0 0 112 26" style="color:${escapeHtml(color)}" aria-hidden="true"><g fill="currentColor">${trainArt(s, t.freight)}</g></svg></span>`);
   if (s.stock) items.push(`<span class="m-item" data-tip="${escapeHtml(s.stock)}">${escapeHtml(shortStock(s.stock))}</span>`);
   if (s.maxMph) items.push(`<span class="m-item" data-tip="Timetabled top speed">Max ${fmtSpeed(s.maxMph * KMH_PER_MPH)}</span>`);
   if (s.tonnes) items.push(`<span class="m-item">${s.tonnes.toLocaleString('en-GB')} t</span>`);
@@ -699,6 +753,8 @@ function select(id) {
   $('d-more').hidden = true;
   setHtml($('d-note'), '');
   setHtml($('d-meta'), '');
+  setHtml($('d-art'), '');
+  delete $('d-art').dataset.key;
   openSheet('detail');
   renderDetailHead(t);
   setPeers(keepPeers, false);
@@ -1003,7 +1059,13 @@ const NO_POSITION = '<svg class="c-nopos" viewBox="0 0 16 16" data-tip="Not on t
 function renderDetail(d) {
   const t = trains.get(d.train.id) ?? d.train;
   renderDetailHead(t);
-  setHtml($('d-meta'), metaHtml(t, d.service));
+  const art = artHtml(t, d.service);
+  setHtml($('d-meta'), metaHtml(t, d.service, Boolean(art)));
+  if ($('d-art').dataset.key !== `${t.id}|${d.service?.drawClass}|${t.operator}`) {
+    $('d-art').dataset.key = `${t.id}|${d.service?.drawClass}|${t.operator}`;
+    setHtml($('d-art'), art);
+    $('d-art').scrollLeft = 0;
+  }
   const status = t.mode ? lineStatusOf(t.line) : null;
   setHtml($('d-note'), status
     ? disruptionHtml(t.line, status, false)

@@ -464,7 +464,11 @@ button { font: inherit; color: inherit; }
 }
 .d-route::-webkit-scrollbar { display: none; }
 .d-route.overflow:not(.at-end) { mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent); }
-.d-route:empty, .d-meta:empty, .d-next:empty, .d-extra:empty, .d-note:empty { display: none; }
+.d-route:empty, .d-meta:empty, .d-art:empty, .d-next:empty, .d-extra:empty, .d-note:empty { display: none; }
+/* The train side on: scrolls sideways when long; a sideways swipe scrolls it, an upward one still drags the sheet. */
+.d-art { margin: 8px -4px 0; padding: 0 4px 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; touch-action: pan-x; overscroll-behavior-x: contain; }
+.d-art::-webkit-scrollbar { display: none; }
+.art-strip svg { display: block; height: auto; max-width: none; }
 .d-meta { margin-top: 4px; overflow: hidden; font-size: var(--fs-sm); color: var(--text-3); font-variant-numeric: tabular-nums; }
 /* Pulled left by one separator's width: the "·" in front of whichever item
    starts a line falls outside .d-meta and is clipped. */
