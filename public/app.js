@@ -118,6 +118,20 @@ function mapPadding() {
   return { top, right: 70, bottom: 60, left };
 }
 
+/**
+ * Fit the map to bounds, clear of the search bar and card or sheet. MapLibre
+ * adds fitBounds' padding to the camera's own, which easeTo and jumpTo with
+ * `padding` leave behind, so after one of those a plain fit would pad twice
+ * and zoom out too far. Ask only for what the camera doesn't already keep.
+ */
+function fitMap(bounds, maxZoom) {
+  const want = mapPadding();
+  const have = map.getPadding();
+  const padding = {};
+  for (const side of ['top', 'right', 'bottom', 'left']) padding[side] = Math.max(0, want[side] - (have[side] || 0));
+  map.fitBounds(bounds, { padding, maxZoom, duration: motion(800) });
+}
+
 // ---- Train helpers ----
 
 // National Rail trains, freight included, are coloured by lateness.
@@ -791,7 +805,7 @@ function focusTrain() {
   }
   const near = [pos, ...stretch(detail.pathAhead, 15_000), ...stretch([...detail.pathBehind].reverse(), 5_000)];
   const bounds = near.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(pos, pos));
-  map.fitBounds(bounds, { padding: mapPadding(), maxZoom: 13, duration: motion(800) });
+  fitMap(bounds, 13);
 }
 
 function fitRoute() {
@@ -802,7 +816,7 @@ function fitRoute() {
   setFollow(false);
   if (sheetFull) setSheetFull(false);
   const bounds = coords.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
-  map.fitBounds(bounds, { padding: mapPadding(), maxZoom: 12, duration: motion(800) });
+  fitMap(bounds, 12);
 }
 
 function renderDetailHead(t) {
@@ -867,7 +881,7 @@ function setPeers(on, fit) {
     const pts = [...peerIds].map((id) => trains.get(id)).filter(Boolean).map((o) => positionOf(o, now));
     if (pts.length > 1) {
       const bounds = pts.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(pts[0], pts[0]));
-      map.fitBounds(bounds, { padding: mapPadding(), maxZoom: 13, duration: motion(800) });
+      fitMap(bounds, 13);
     }
   }
 }
@@ -1634,6 +1648,12 @@ map.on('load', () => {
   });
 
   map.on('click', onMapClick);
+  // Phones follow a tap with a mouse move, as if hovering, and never move
+  // off: the label would stay by the sheet that already says it all. Pointer
+  // events come first and say what really touched the map.
+  for (const type of ['pointerdown', 'pointermove']) {
+    map.getCanvasContainer().addEventListener(type, (e) => { lastPointer = e.pointerType; }, true);
+  }
   map.on('mousemove', (e) => showTooltip(trainsAt(e.point, 8)[0]?.id, e.originalEvent));
   map.on('mouseout', () => showTooltip(null));
   // Only moves you make: following a train moves the map four times a second.
@@ -1712,12 +1732,14 @@ $('chooser').addEventListener('click', (e) => {
   select(row.dataset.id);
 });
 
+let lastPointer = 'mouse';
+
 function showTooltip(id, event) {
   const tip = $('tooltip');
   const t = id && trains.get(id);
   map.getCanvas().style.cursor = t ? 'pointer' : '';
   // Touch devices have no hover; the tap selects instead.
-  if (!t || !event || event.pointerType === 'touch') {
+  if (!t || !event || lastPointer === 'touch') {
     if (!tip.dataset.badge) tip.hidden = true;
     return;
   }
