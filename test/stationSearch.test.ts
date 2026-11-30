@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseStationQuery, searchByStation, type SearchStop } from '../src/engine/stationSearch.ts';
+import { parseStationQuery, searchByStation, stationsNamed, type SearchStop } from '../src/engine/stationSearch.ts';
 import type { TrainView } from '../src/engine/trainStore.ts';
 
 // Thursday 26 November 2026, GMT: London time is UTC.
@@ -74,5 +74,34 @@ describe('station search', () => {
 
   it('needs a station, not just a time', () => {
     expect(searchByStation('08:00', trains, at(7, 0))).toEqual([]);
+  });
+
+  it('lists the stations the words name: as typed first, then by trains still to come', () => {
+    const london = [
+      { view: view('A'), stops: [stop('London Victoria', true, undefined, at(8, 0)), stop('Clapham Junction', true, at(8, 7))] },
+      { view: view('B'), stops: [stop('London Bridge', true, undefined, at(8, 5)), stop('East Croydon', true, at(8, 20))] },
+      { view: view('C'), stops: [stop('London Bridge', true, undefined, at(8, 10)), stop('Clapham Junction', true, at(8, 30))] },
+      // Gone from Victoria already, still to call at Clapham.
+      { view: view('D'), stops: [stop('London Victoria', true, undefined, at(7, 50), { passed: true }), stop('Clapham Junction', true, at(8, 1))] },
+    ];
+    expect(stationsNamed('london', london, at(7, 55))).toEqual([
+      { name: 'London Bridge', trains: 2 },
+      { name: 'London Victoria', trains: 1 },
+    ]);
+    expect(stationsNamed('clapham', london, at(7, 55))).toEqual([{ name: 'Clapham Junction', trains: 3 }]);
+    // The whole name as typed comes first, however quiet.
+    expect(stationsNamed('london victoria', london, at(7, 55)).map((s) => s.name)).toEqual(['London Victoria']);
+    // With a time: trains due around it, gone or not.
+    expect(stationsNamed('victoria 7:50', london, at(7, 55))).toEqual([{ name: 'London Victoria', trains: 2 }]);
+    expect(stationsNamed('08:00', london, at(7, 55))).toEqual([]);
+  });
+
+  it("gives one station's board by its whole name", () => {
+    const two = [
+      { view: view('A'), stops: [stop('Reading', true, undefined, at(8, 0)), stop('Reading West', true, at(8, 4))] },
+      { view: view('B'), stops: [stop('Reading West', true, undefined, at(8, 10)), stop('Basingstoke', true, at(8, 30))] },
+    ];
+    expect(searchByStation('reading', two, at(7, 55), 'Reading West').map((m) => [m.id, m.station])).toEqual([['A', 'Reading West'], ['B', 'Reading West']]);
+    expect(searchByStation('reading', two, at(7, 55), 'reading').map((m) => m.id)).toEqual(['A']);
   });
 });

@@ -10,7 +10,7 @@ import { LocationIndex, type StanoxTable, type StationTable, type TimingPointTab
 import { PathService } from './engine/paths.ts';
 import type { TrainSource } from './engine/source.ts';
 import { lineLengthM, TrackNetwork, type TrackJson } from './engine/track.ts';
-import { searchByStation, type SearchStop } from './engine/stationSearch.ts';
+import { searchByStation, stationsNamed, type SearchStop } from './engine/stationSearch.ts';
 import { describeTrain } from './engine/trainDetails.ts';
 import { RunTimes, type RunTimesState } from './engine/runTimes.ts';
 import { BerthPlaces, type BerthPlacesState } from './engine/berthPlaces.ts';
@@ -305,10 +305,15 @@ const app = createApp({
   publicDir: fileURLToPath(new URL('../public', import.meta.url)),
   describe: (id) => describeTrain(id, store, locations, paths, plannedStops),
   path: (from, to, line) => (line ? tflPaths.get(line) : paths)?.between(from, to) ?? null,
-  search: (q) => searchByStation(q, [
-    ...store.snapshot().map((view) => ({ view, stops: railSearchStops(view) })),
-    ...sources.flatMap((s) => (s.searchStops ? s.snapshot().map((view) => ({ view, stops: s.searchStops!(view.id) })) : [])),
-  ], Date.now()),
+  search: (q, station) => {
+    const all = [
+      ...store.snapshot().map((view) => ({ view, stops: railSearchStops(view) })),
+      ...sources.flatMap((s) => (s.searchStops ? s.snapshot().map((view) => ({ view, stops: s.searchStops!(view.id) })) : [])),
+    ];
+    const now = Date.now();
+    // One station's board, or the stations the words name.
+    return station ? { results: searchByStation(q, all, now, station) } : { results: [], stations: stationsNamed(q, all, now) };
+  },
 });
 
 app.server.listen(port, () => {

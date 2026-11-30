@@ -22,8 +22,11 @@ export interface AppOptions {
   describe?: (trainId: string) => unknown;
   /** Track geometry between two location keys (on a TfL line's own track when `line` is given); null if unknown. */
   path?: (fromKey: string, toKey: string, line?: string) => unknown;
-  /** Trains on the map by a station they call at, and a time ("Paddington 08:00"). */
-  search?: (query: string) => unknown[];
+  /**
+   * Station search ("Paddington 08:00"): the stations the words name, or, with
+   * `station`, the trains on the map calling there.
+   */
+  search?: (query: string, station?: string) => { results: unknown[]; stations?: unknown[] };
 }
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
@@ -149,7 +152,8 @@ export function createApp({ feed, store, sources = [], publicDir, pushIntervalMs
       return detail ? json(req, res, { ...detail, serverTime: Date.now() }) : json(req, res, { error: 'unknown train' }, 404);
     }
     if (url.pathname === '/api/search') {
-      return json(req, res, { results: search?.(url.searchParams.get('q')?.slice(0, 100) ?? '') ?? [] });
+      const station = url.searchParams.get('station')?.slice(0, 100) || undefined;
+      return json(req, res, search?.(url.searchParams.get('q')?.slice(0, 100) ?? '', station) ?? { results: [], stations: [] });
     }
     if (url.pathname === '/api/path') {
       const coords = trackPath?.(url.searchParams.get('from') ?? '', url.searchParams.get('to') ?? '', url.searchParams.get('line') || undefined);

@@ -203,7 +203,8 @@ button { font: inherit; color: inherit; }
 .search:focus-within .kbd, .search.has-text .kbd { display: none; }
 @media (pointer: coarse) { .kbd { display: none; } }
 
-.search-pop { margin-top: 8px; padding: 6px; max-height: calc(100dvh - var(--bar-h) - 2 * var(--edge) - 16px); overflow-y: auto; overscroll-behavior: contain; }
+/* --vv-h: the visual viewport, which shrinks above a phone's keyboard (100dvh does not). */
+.search-pop { margin-top: 8px; padding: 6px; max-height: calc(var(--vv-h, 100dvh) - var(--bar-h) - 2 * var(--edge) - 16px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .results { margin: 0; padding: 0; list-style: none; }
 .result {
   display: grid;
@@ -226,6 +227,14 @@ button { font: inherit; color: inherit; }
 .hint .r-ic { display: grid; place-items: center; width: 44px; color: var(--text-3); }
 .hint .r-ic svg { width: 18px; height: 18px; }
 .hint .r-title { font-weight: 500; }
+/* Rows that open a list: a station, a line or operator, every train found. */
+.hint.go .r-title, .board-head .r-title { font-weight: 600; }
+.hint.group .r-ic { color: inherit; }
+.r-go { padding: 0 4px; font-size: 20px; line-height: 1; color: var(--text-3); }
+.board-head { position: sticky; top: -6px; z-index: 1; background: var(--bg); }
+.result.more { display: block; min-height: 0; padding: 10px 8px; text-align: center; }
+.result.more .r-main { align-items: center; }
+.result.more .r-title { color: var(--accent); }
 /* A station's departure board: timetabled time, where to, when, how late. */
 .result.board { grid-template-columns: 48px minmax(0, 1fr) auto; }
 .result.board .r-title { display: flex; align-items: center; }
@@ -699,7 +708,7 @@ button { font: inherit; color: inherit; }
   .topbar { top: calc(var(--edge) + env(safe-area-inset-top)); right: calc(var(--edge) * 2 + var(--bar-h)); width: auto; }
   .search { border-radius: var(--r-full); padding: 0 6px 0 14px; }
   .search .logo { display: none; }
-  .search-pop { position: fixed; left: var(--edge); right: var(--edge); top: calc(var(--edge) + env(safe-area-inset-top) + var(--bar-h) + 8px); margin: 0; max-height: calc(100dvh - var(--bar-h) - 3 * var(--edge) - env(safe-area-inset-top)); }
+  .search-pop { position: fixed; left: var(--edge); right: var(--edge); top: calc(var(--edge) + env(safe-area-inset-top) + var(--bar-h) + 8px); margin: 0; max-height: calc(var(--vv-h, 100dvh) - var(--bar-h) - 3 * var(--edge) - env(safe-area-inset-top)); }
   .layers-btn { top: calc(var(--edge) + env(safe-area-inset-top)); right: var(--edge); width: var(--bar-h); padding: 0; justify-content: center; border-radius: var(--r-full); }
   .fab-label { display: none; }
   .layers-btn .count { position: absolute; top: -2px; right: -2px; min-width: 18px; height: 18px; padding: 0 5px; box-shadow: 0 0 0 2px var(--bg); }

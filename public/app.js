@@ -464,6 +464,7 @@ const ICONS = {
   recent: svg('<path d="M3.5 10a6.5 6.5 0 1 0 1.9-4.6M3.5 3.5v3h3"/><path d="M10 6.5V10l2.5 1.5"/>'),
   track: svg('<path d="M7.5 2.5 6 17.5M12.5 2.5 14 17.5M5.6 6h8.8M5.2 10h9.6M4.8 14h10.4"/>'),
   // An arrow pointing up and right: where am I.
+  back: svg('<path d="M12 4.5 6.5 10l5.5 5.5"/>'),
   locate: svg('<path d="M16.5 3.5 3.5 9l5.5 2 2 5.5z"/>'),
 };
 const TRAIN_GLYPH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2" width="9" height="9.5" rx="2"/><path d="M3.5 7h9M6 13.5 5 15M10 13.5l1 1.5"/></svg>';
@@ -1052,16 +1053,23 @@ function remember(t) {
 //
 // Headcode, line, operator or destination, matched here; and a station a train
 // calls at, with or without a time ("Paddington 08:00"), asked of the server,
-// which has the timetables.
+// which has the timetables. Stations, lines and operators are listed first;
+// picking one opens its trains (a station's as a departure board).
 
-let results = []; // { t, sub }
+let results = []; // rows: { t }, { t, hit } on a board, { station }, { group }, { more }, { back }
 let activeResult = -1;
-let stationHits = [];
+let stationList = []; // { name, trains }: the stations the query names
+/** A list opened from the results: a station's board, a line's or operator's trains, or every train found. */
+let drill = null; // { kind: 'station' | 'group' | 'trains', key, name }
+const PAGE = 20;
+let drillLimit = PAGE;
+let stationHits = []; // the open station's board
 let stationTimer = null;
 let stationPending = false;
 const TIME_IN_QUERY = /\b([01]?\d|2[0-3])[:.]?[0-5]\d\b/;
 const input = $('search-input');
 
+/** Trains found by headcode, line or operator, destination, or where they are now; best first. */
 function searchTrains(query) {
   const q = query.trim().toLowerCase();
   if (!q) return [];
@@ -1080,35 +1088,81 @@ function searchTrains(query) {
     if (score) scored.push({ t, score });
   }
   scored.sort((a, b) => b.score - a.score || nameOf(a.t).localeCompare(nameOf(b.t)));
-  return scored.slice(0, 8).map((s) => s.t);
+  return scored;
+}
+
+/**
+ * The lines (TfL) and operators (National Rail) the query names, with how
+ * many of their trains are on the map: the name or code as typed first, then
+ * names starting with it, then a word of the name starting with it.
+ */
+function groupsNamed(query) {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return [];
+  const groups = new Map();
+  for (const t of trains.values()) {
+    if (!visible(t)) continue;
+    const b = badgeOf(t);
+    let g = groups.get(b.key);
+    if (!g) {
+      const name = b.name.toLowerCase();
+      const rank = name === q || b.code.toLowerCase() === q ? 3 : name.startsWith(q) ? 2 : name.split(/[^a-z0-9]+/).some((w) => w.startsWith(q)) ? 1 : 0;
+      g = { key: b.key, name: b.name, badge: b, tfl: Boolean(t.mode), rank, count: 0 };
+      groups.set(b.key, g);
+    }
+    g.count++;
+  }
+  return [...groups.values()].filter((g) => g.rank).sort((a, b) => b.rank - a.rank || b.count - a.count).slice(0, 4);
+}
+
+/** The trains of a list opened from the results, all of them, in order. */
+function drillItems(query) {
+  if (drill.kind === 'station') return stationHits.map((hit) => ({ t: trains.get(hit.id), hit })).filter((r) => r.t && visible(r.t));
+  if (drill.kind === 'group') {
+    return [...trains.values()].filter((t) => visible(t) && badgeOf(t).key === drill.key)
+      .sort((a, b) => nameOf(a).localeCompare(nameOf(b))).map((t) => ({ t }));
+  }
+  return searchTrains(query).map(({ t }) => ({ t }));
 }
 
 let resultSections = []; // [{ title, items }], as listed; `results` is the same items in one list
 
 /**
- * What a query finds, in sections. A station gives a departure board: its
- * trains in the order they are due, then a few that have just gone. Trains
- * found by headcode, line, operator or destination come first when the
- * query is a headcode, after the boards otherwise.
+ * What a query finds, in sections: the stations, lines and operators it names
+ * (each opens its trains), and trains found by headcode, line, operator or
+ * destination, a few with the rest a tap away. A section with the name just as
+ * typed (an exact headcode most of all) goes first. With a list open, its
+ * trains, a page at a time.
  */
 function searchResults(query) {
   const q = query.trim().toLowerCase();
+  if (drill) {
+    const all = drillItems(query);
+    // A page at a time; the last few with the page before.
+    const upTo = all.length <= drillLimit + 5 ? all.length : drillLimit;
+    const items = [{ back: true }, ...all.slice(0, upTo)];
+    if (all.length > upTo) items.push({ more: 'page', left: all.length - upTo });
+    resultSections = [{ title: '', items }];
+    return items;
+  }
   const timed = TIME_IN_QUERY.test(query);
-  const calls = stationHits.map((hit) => ({ t: trains.get(hit.id), hit })).filter((r) => r.t && visible(r.t));
-  const boards = new Map();
-  for (const r of calls) boards.set(r.hit.station, [...(boards.get(r.hit.station) ?? []), r]);
-  // The station named just as typed, then names starting with it, busiest first.
   const plain = q.replace(TIME_IN_QUERY, '').trim();
-  const rank = (name) => (name.toLowerCase() === plain ? 2 : name.toLowerCase().startsWith(plain) ? 1 : 0);
-  const stations = [...boards]
-    .sort(([a, x], [b, y]) => rank(b) - rank(a) || y.length - x.length)
-    .slice(0, 3)
-    .map(([name, items]) => ({ title: name, items: items.slice(0, 8) }));
-  const onBoard = new Set(stations.flatMap((sec) => sec.items.map((r) => r.t.id)));
-  const local = timed ? [] : searchTrains(query).filter((t) => !onBoard.has(t.id)).map((t) => ({ t }));
-  const found = local.length ? [{ title: stations.length ? 'Trains' : '', items: local.slice(0, stations.length ? 4 : 8) }] : [];
-  const headcode = local.some(({ t }) => t.headcode?.toLowerCase() === q);
-  resultSections = headcode ? [...found, ...stations] : [...stations, ...found];
+  const groups = timed ? [] : groupsNamed(query);
+  // Trains found by their line or operator are under it, one tap away.
+  const found = timed ? [] : searchTrains(query).filter((r) => !(groups.length && r.score === 3));
+  const sections = [
+    { title: 'Stations', rank: stationList.some((st) => st.name.toLowerCase() === plain) ? 3 : 1, items: stationList.slice(0, 5).map((station) => ({ station })) },
+    { title: 'Lines', rank: Math.max(0, ...groups.filter((g) => g.tfl).map((g) => g.rank)), items: groups.filter((g) => g.tfl).map((group) => ({ group })) },
+    { title: 'Operators', rank: Math.max(0, ...groups.filter((g) => !g.tfl).map((g) => g.rank)), items: groups.filter((g) => !g.tfl).map((group) => ({ group })) },
+  ].filter((sec) => sec.items.length);
+  if (found.length) {
+    const few = sections.length ? 4 : 8;
+    const items = found.slice(0, few).map(({ t }) => ({ t }));
+    if (found.length > few) items.push({ more: 'trains', left: found.length });
+    sections.push({ title: 'Trains', rank: found[0].score === 5 ? 4 : 0, items });
+  }
+  sections.sort((a, b) => b.rank - a.rank);
+  resultSections = sections.map((sec) => ({ title: sections.length > 1 ? sec.title : '', items: sec.items }));
   return resultSections.flatMap((sec) => sec.items);
 }
 
@@ -1150,28 +1204,98 @@ function boardRow({ t, hit }, i, now) {
     + `<span class="b-dev ${devClass}">${escapeHtml(dev)}</span></li>`;
 }
 
+/** The stations a query names, asked of the server once typing pauses. */
 function lookUpStations(query) {
   clearTimeout(stationTimer);
   const q = query.trim();
-  stationHits = [];
+  stationList = [];
   stationPending = q.length >= 3;
   if (!stationPending) return;
   stationTimer = setTimeout(async () => {
     try {
       const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-      if (input.value.trim() !== q) return;
-      stationHits = res.ok ? (await res.json()).results : [];
+      if (input.value.trim() !== q || drill) return;
+      stationList = res.ok ? (await res.json()).stations ?? [] : [];
     } catch { /* the local matches stand */ }
-    if (input.value.trim() !== q) return;
+    if (input.value.trim() !== q || drill) return;
     stationPending = false;
-    // The boards go in above the trains found by name: keep the highlight on the same train.
-    const highlighted = results[activeResult]?.t.id;
+    // The stations may go in above what is listed: keep the highlight on the same row.
+    const before = results[activeResult];
     results = searchResults(q);
-    const same = results.findIndex((r) => r.t.id === highlighted);
+    const same = before ? results.findIndex((r) => sameRow(r, before)) : -1;
     activeResult = results.length ? Math.max(0, same) : -1;
     renderSearch();
   }, 200);
 }
+
+const sameRow = (a, b) => (a.t && a.t.id === b.t?.id) || (a.group && a.group.key === b.group?.key) || (a.station && a.station.name === b.station?.name) || (a.more && a.more === b.more);
+
+/** Open a station, line or operator, or every train found, from the results. */
+async function openDrill(next) {
+  clearTimeout(stationTimer);
+  drill = next;
+  drillLimit = PAGE;
+  const q = input.value.trim();
+  stationHits = [];
+  stationPending = next.kind === 'station';
+  results = searchResults(q);
+  activeResult = results.length > 1 ? 1 : 0;
+  renderSearch();
+  $('search-pop').scrollTop = 0;
+  if (next.kind !== 'station') return;
+  try {
+    // The board, for the time in the query if there is one.
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&station=${encodeURIComponent(next.name)}`);
+    if (drill !== next || input.value.trim() !== q) return;
+    stationHits = res.ok ? (await res.json()).results : [];
+  } catch { /* an empty board says so */ }
+  if (drill !== next || input.value.trim() !== q) return;
+  stationPending = false;
+  results = searchResults(q);
+  activeResult = results.length > 1 ? 1 : 0;
+  renderSearch();
+}
+
+/** Back from an open list to everything the query found. */
+function closeDrill() {
+  const was = drill;
+  drill = null;
+  stationHits = [];
+  stationPending = false;
+  results = searchResults(input.value);
+  activeResult = Math.max(0, results.findIndex((r) => (r.station && r.station.name === was.name) || (r.group && r.group.key === was.key) || (r.more === 'trains' && was.kind === 'trains')));
+  renderSearch();
+}
+
+/** The next page of an open list. */
+function showMore() {
+  const at = activeResult;
+  drillLimit += PAGE;
+  results = searchResults(input.value);
+  activeResult = Math.min(at, results.length - 1);
+  renderSearch();
+}
+
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+const goRow = (i, attrs, lead, title, sub, extra = '') => `<li class="result hint go${extra}" role="option" id="result-${i}" ${attrs} aria-selected="${i === activeResult}">`
+  + `<span class="r-ic">${lead}</span><span class="r-main"><span class="r-title">${escapeHtml(title)}</span><span class="r-sub">${escapeHtml(sub)}</span></span>`
+  + '<span class="r-go" aria-hidden="true">›</span></li>';
+
+function stationRow({ name, trains: n }, i) {
+  const time = TIME_IN_QUERY.exec(input.value)?.[0];
+  const sub = time ? `${plural(n, 'train')} around ${time}` : n ? `${plural(n, 'train')} to come` : 'No more trains on the map';
+  return goRow(i, `data-station="${escapeHtml(name)}"`, ICONS.pin, name, sub);
+}
+
+const groupRow = (g, i) => goRow(i, `data-group="${escapeHtml(g.key)}"`, badgeHtml(g.badge, 'fixed'), g.name, `${plural(g.count, 'train')} on the map`, ' group');
+
+const moreRow = (r, i) => (r.more === 'trains'
+  ? goRow(i, 'data-more="trains"', ICONS.train, `All ${plural(r.left, 'train')} found`, 'Headcode, line, operator or destination')
+  : `<li class="result more" role="option" id="result-${i}" data-more="page" aria-selected="${i === activeResult}"><span class="r-main"><span class="r-title">Show ${Math.min(PAGE, r.left)} more</span><span class="r-sub">${escapeHtml(`${r.left} not shown`)}</span></span></li>`);
+
+const backRow = (i) => `<li class="result hint board-head" role="option" id="result-${i}" data-back="1" aria-selected="${i === activeResult}">`
+  + `<span class="r-ic">${ICONS.back}</span><span class="r-main"><span class="r-title">${escapeHtml(drill.name)}</span><span class="r-sub">Back to everything found</span></span><span></span></li>`;
 
 const resultRow = (t, title, sub, i) => `<li class="result" role="option" id="result-${i}" data-id="${escapeHtml(t.id)}" aria-selected="${i === activeResult}">`
   + `${badgeHtml(badgeOf(t), 'fixed')}<span class="r-main"><span class="r-title">${escapeHtml(title)}</span><span class="r-sub">${escapeHtml(sub)}</span></span>`
@@ -1203,18 +1327,21 @@ function renderSearch() {
   $('search-clear').hidden = !q;
   if (!q) {
     list.innerHTML = hintsHtml();
-  } else if (!results.length) {
-    // Station searches only see trains on the map: say so, or a later time looks broken.
-    const time = TIME_IN_QUERY.exec(q)?.[0];
-    const empty = stationPending ? 'Searching…'
-      : time ? `No train on the map calls there around ${time}. Only trains running now are found; later ones appear once they set off.`
-        : 'No train on the map matches. Try a headcode, a line or operator, or a station.';
-    list.innerHTML = `<li class="result empty" role="option" aria-disabled="true">${escapeHtml(empty)}</li>`;
   } else {
     let i = 0;
     const now = serverNow();
-    list.innerHTML = resultSections.map((sec) => (sec.title ? `<li class="hint-h" role="presentation">${escapeHtml(sec.title)}</li>` : '')
-      + sec.items.map((r) => (r.hit ? boardRow(r, i++, now) : resultRow(r.t, shortText(r.t), whereLabel(r.t), i++))).join('')).join('');
+    const row = (r) => (r.back ? backRow(i++) : r.more ? moreRow(r, i++) : r.station ? stationRow(r.station, i++) : r.group ? groupRow(r.group, i++)
+      : r.hit ? boardRow(r, i++, now) : resultRow(r.t, shortText(r.t), whereLabel(r.t), i++));
+    let html = resultSections.map((sec) => (sec.title ? `<li class="hint-h" role="presentation">${escapeHtml(sec.title)}</li>` : '') + sec.items.map(row).join('')).join('');
+    // Station searches only see trains on the map: say so, or a later time looks broken.
+    const time = TIME_IN_QUERY.exec(q)?.[0];
+    const empty = !(drill ? results.length > 1 : results.length) && (stationPending ? 'Searching…'
+      : drill?.kind === 'station' ? `No train on the map calls at ${drill.name}${time ? ` around ${time}` : ' now'}. Only trains running now are found; later ones appear once they set off.`
+        : drill ? 'None of its trains are on the map now.'
+          : time ? `No train on the map calls there around ${time}. Only trains running now are found; later ones appear once they set off.`
+            : 'No train on the map matches. Try a headcode, a line or operator, or a station.');
+    if (empty) html += `<li class="result empty" role="option" aria-disabled="true">${escapeHtml(empty)}</li>`;
+    list.innerHTML = html;
   }
   $('search-pop').hidden = false;
   input.setAttribute('aria-expanded', 'true');
@@ -1228,6 +1355,8 @@ function hideResults() {
 }
 
 function onSearchInput() {
+  drill = null;
+  stationHits = [];
   lookUpStations(input.value);
   results = searchResults(input.value);
   activeResult = results.length ? 0 : -1;
@@ -1250,10 +1379,11 @@ input.addEventListener('keydown', (e) => {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     const r = input.value.trim() && results[Math.min(Math.max(0, activeResult), results.length - 1)];
-    if (r) choose(r.t.id);
+    if (r) pickResult(r);
   } else if (e.key === 'Escape') {
     e.stopPropagation();
-    if (input.value) {
+    if (drill) closeDrill();
+    else if (input.value) {
       input.value = '';
       onSearchInput();
     } else {
@@ -1269,18 +1399,48 @@ $('search-pop').addEventListener('mousedown', (e) => e.preventDefault());
 $('search-results').addEventListener('click', (e) => {
   const li = e.target.closest('.result');
   if (li?.dataset.id) choose(li.dataset.id);
+  else if (li?.dataset.station || li?.dataset.group || li?.dataset.more || li?.dataset.back) pickResult(results[Number(li.id.slice('result-'.length))]);
   else if (li?.dataset.q) {
     input.value = li.dataset.q;
     onSearchInput();
     input.focus();
   }
 });
+// Phones: the list fits above the keyboard (the visual viewport), and a drag
+// on it scrolls only the list. iOS pans the whole page instead when the drag
+// can't scroll what's under the finger: a short list, or one at its end.
+const searchPop = $('search-pop');
+function fitAboveKeyboard() {
+  if (window.visualViewport) document.documentElement.style.setProperty('--vv-h', `${window.visualViewport.height}px`);
+}
+window.visualViewport?.addEventListener('resize', fitAboveKeyboard);
+fitAboveKeyboard();
+let touchY = 0;
+searchPop.addEventListener('touchstart', (e) => { touchY = e.touches[0].clientY; }, { passive: true });
+searchPop.addEventListener('touchmove', (e) => {
+  const y = e.touches[0].clientY;
+  const down = y > touchY;
+  touchY = y;
+  const atTop = searchPop.scrollTop <= 0;
+  const atEnd = searchPop.scrollTop + searchPop.clientHeight >= searchPop.scrollHeight - 1;
+  if ((down && atTop) || (!down && atEnd)) e.preventDefault();
+}, { passive: false });
 $('search-clear').addEventListener('mousedown', (e) => e.preventDefault());
 $('search-clear').addEventListener('click', () => {
   input.value = '';
   onSearchInput();
   input.focus();
 });
+
+function pickResult(r) {
+  if (!r) return;
+  if (r.back) closeDrill();
+  else if (r.more === 'page') showMore();
+  else if (r.more === 'trains') openDrill({ kind: 'trains', key: 'trains', name: `Trains matching “${input.value.trim()}”` });
+  else if (r.station) openDrill({ kind: 'station', key: r.station.name, name: r.station.name });
+  else if (r.group) openDrill({ kind: 'group', key: r.group.key, name: r.group.name });
+  else choose(r.t.id);
+}
 
 function choose(id) {
   input.value = '';
@@ -2304,7 +2464,8 @@ document.addEventListener('keydown', (e) => {
 
 function onResize() {
   map.resize();
-  input.placeholder = isNarrow() ? 'Search' : 'Search trains and stations';
+  // What you can search for, as much as fits.
+  input.placeholder = isNarrow() ? 'Train, station, line or operator' : 'Search a train, station, line or operator';
   if (!isNarrow() && sheetFull) setSheetFull(false);
   updatePeek();
 }
