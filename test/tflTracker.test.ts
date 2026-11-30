@@ -55,6 +55,38 @@ describe('TflTracker: trains with numbers', () => {
     expect(v.runMs / 1000).toBeLessThan(100);
   });
 
+  it("times trains from when TfL made the prediction, so a cached copy re-times nothing", () => {
+    // timeToStation counts from the prediction's timestamp, and TfL serves
+    // arrivals through a cache: the same copy can come back on the next poll.
+    const madeAgo = (ms: number) => {
+      const timestamp = new Date(NOW - ms).toISOString();
+      return [pred('C', 120, { timestamp }), pred('D', 280, { timestamp })];
+    };
+    const fresh = tracker();
+    fresh.update(madeAgo(0), NOW);
+    const now = fresh.snapshot()[0];
+
+    // Made 45 s ago: the train is 45 s further on than one made now.
+    const t = tracker();
+    const cached = madeAgo(45_000);
+    t.update(cached, NOW);
+    const first = t.snapshot()[0];
+    expect(now.state).toBe('moving');
+    expect(first.state).toBe('moving');
+    expect(first.runMs).toBe(now.runMs);
+    expect(first.departedAt).toBeCloseTo(now.departedAt - 45_000, 2);
+    expect(t.describe(first.id)!.stops[2].expectedArr).toBe(NOW + 75_000);
+    expect(first.reportedAt).toBe(NOW - 45_000);
+
+    // The same copy again 30 s later: the train is where it was timed to be.
+    t.update(cached, NOW + 30_000);
+    const second = t.snapshot()[0];
+    expect(second.state).toBe('moving');
+    expect(second.departedAt).toBe(first.departedAt);
+    expect(second.runMs).toBe(first.runMs);
+    expect(t.describe(second.id)!.stops[2].expectedArr).toBe(NOW + 75_000);
+  });
+
   it('works out the direction from later predictions', () => {
     const t = tracker();
     t.update([pred('B', 60, { destinationNaptanId: 'A' }), pred('A', 180, { destinationNaptanId: 'A' })], NOW);

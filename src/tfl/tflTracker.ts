@@ -8,6 +8,12 @@
 // the train is. Running speed comes from TfL's own predictions for the
 // following sections when there are enough of them.
 //
+// timeToStation counts from the prediction's own timestamp, not from when it
+// is fetched: predictions are often most of a minute old, and TfL serves them
+// through a cache, so the same copy can come back on the next poll. Each is
+// turned into the time TfL expects the train at the station, and the train is
+// placed from that.
+//
 // DLR predictions carry no train numbers, so DLR trains are inferred: a
 // station whose soonest arrival (towards a given destination) is sooner than
 // one section's running time has a train on the section before it. Inferred
@@ -37,13 +43,19 @@ export interface TflPrediction {
   lineId: string;
   vehicleId?: string;
   naptanId: string;
-  timeToStation: number; // seconds
+  timeToStation: number; // seconds after `timestamp`
   towards?: string;
   destinationNaptanId?: string;
   destinationName?: string;
   platformName?: string;
+  /** When TfL made the prediction. */
   timestamp?: string;
+  /** `timestamp` plus `timeToStation`. */
+  expectedArrival?: string;
 }
+
+/** A prediction with the time (ms) TfL expects the train at the station. */
+type Timed = TflPrediction & { due: number };
 
 /** A line's disruption from TfL's status feed (closures, delays). */
 export interface TflLineStatus {
@@ -82,8 +94,8 @@ export interface TflLineStatusResponse {
   lineStatuses?: { statusSeverity: number; statusSeverityDescription: string; reason?: string }[];
 }
 
-/** A train's upcoming stops in travel order, with seconds until each. */
-type Chain = { key: string; tts: number }[];
+/** A train's upcoming stops in travel order, with when (ms) it is due at each. */
+type Chain = { key: string; due: number }[];
 
 const API = 'https://api.tfl.gov.uk';
 const USER_AGENT = 'every-train/0.1 (+https://github.com/simpleapples/every-train)';
@@ -212,13 +224,14 @@ export class TflTracker implements TrainSource {
 
   /** Replaces the train list with one built from a full set of predictions. */
   update(predictions: TflPrediction[], now: number): void {
-    const byVehicle = new Map<string, TflPrediction[]>();
-    const anonymous = new Map<string, TflPrediction[]>();
+    const byVehicle = new Map<string, Timed[]>();
+    const anonymous = new Map<string, Timed[]>();
     for (const p of predictions) {
       if (!p || !this.#data.lines[p.lineId] || !this.#locations.get(p.naptanId)) continue;
+      const timed = { ...p, due: dueAt(p, now) };
       const vehicle = p.vehicleId?.trim();
-      if (vehicle && !/^0+$/.test(vehicle)) push(byVehicle, `TFL-${p.lineId}-${vehicle}`, p);
-      else if (this.#data.lines[p.lineId].mode === 'dlr') push(anonymous, p.lineId, p);
+      if (vehicle && !/^0+$/.test(vehicle)) push(byVehicle, `TFL-${p.lineId}-${vehicle}`, timed);
+      else if (this.#data.lines[p.lineId].mode === 'dlr') push(anonymous, p.lineId, timed);
       // Other predictions without a train number cannot be tied to a train.
     }
 
@@ -311,13 +324,13 @@ export class TflTracker implements TrainSource {
 
   // ---- Trains with train numbers ----
 
-  #fromVehicle(id: string, list: TflPrediction[], now: number): TflTrain | null {
+  #fromVehicle(id: string, list: Timed[], now: number): TflTrain | null {
     const lineId = list[0].lineId;
     const line = this.#data.lines[lineId];
     // One prediction per station, soonest first.
-    const upcoming: TflPrediction[] = [];
+    const upcoming: Timed[] = [];
     const seen = new Set<string>();
-    for (const p of [...list].sort((a, b) => a.timeToStation - b.timeToStation)) {
+    for (const p of [...list].sort((a, b) => a.due - b.due)) {
       if (seen.has(p.naptanId)) continue;
       seen.add(p.naptanId);
       upcoming.push(p);
@@ -350,10 +363,10 @@ export class TflTracker implements TrainSource {
 
     // Predictions in route order from the next station on.
     let chain: Chain = [];
-    const ttsAt = new Map(upcoming.map((p) => [p.naptanId, p.timeToStation]));
+    const dueOf = new Map(upcoming.map((p) => [p.naptanId, p.due]));
     for (let k = at; k < ordered.length; k++) {
-      const tts = ttsAt.get(ordered[k]);
-      if (tts !== undefined && (!chain.length || tts > chain[chain.length - 1].tts)) chain.push({ key: ordered[k], tts });
+      const due = dueOf.get(ordered[k]);
+      if (due !== undefined && (!chain.length || due > chain[chain.length - 1].due)) chain.push({ key: ordered[k], due });
     }
 
     // Overground and Elizabeth line ids are trips, and TfL lists trips that
@@ -363,7 +376,7 @@ export class TflTracker implements TrainSource {
     const { speedKmh, dwellS } = MODE_DEFAULTS[line.mode];
     const runS = (a: string, b: string) => this.#lengthM(lineId, a, b) / (speedKmh / 3.6) + START_STOP_S;
     for (let k = chain.length - 1; k > 0; k--) {
-      if (chain[k].tts - chain[k - 1].tts > 2 * runS(chain[k - 1].key, chain[k].key) + dwellS + 300) {
+      if ((chain[k].due - chain[k - 1].due) / 1000 > 2 * runS(chain[k - 1].key, chain[k].key) + dwellS + 300) {
         chain = chain.slice(k);
         at = ordered.indexOf(chain[0].key, at);
         break;
@@ -371,7 +384,7 @@ export class TflTracker implements TrainSource {
     }
     // A train that cannot reach its next stop that soon is not running yet
     // (a later trip, or one laying over at the terminus).
-    const soonest = chain[0]?.tts ?? next.timeToStation;
+    const soonest = ((chain[0]?.due ?? next.due) - now) / 1000;
     const limitS = at > 0 ? 1.5 * runS(ordered[at - 1], ordered[at]) + dwellS + 180 : MAX_WAIT_AT_START_S;
     if (soonest > limitS) return null;
     return this.#makeTrain(id, lineId, ordered, at, chain, next, now);
@@ -379,20 +392,20 @@ export class TflTracker implements TrainSource {
 
   // ---- DLR: trains inferred from per-station predictions ----
 
-  #inferTrains(lineId: string, list: TflPrediction[], now: number): Map<string, TflTrain> {
+  #inferTrains(lineId: string, list: Timed[], now: number): Map<string, TflTrain> {
     const line = this.#data.lines[lineId];
     const defaults = MODE_DEFAULTS[line.mode];
-    // station -> destination -> seconds until each arrival, soonest first
-    const arrivals = new Map<string, Map<string, TflPrediction[]>>();
+    // station -> destination -> arrivals, soonest first
+    const arrivals = new Map<string, Map<string, Timed[]>>();
     for (const p of list) {
       const dest = p.destinationNaptanId ?? '';
-      const byDest = arrivals.get(p.naptanId) ?? new Map<string, TflPrediction[]>();
+      const byDest = arrivals.get(p.naptanId) ?? new Map<string, Timed[]>();
       push(byDest, dest, p);
       arrivals.set(p.naptanId, byDest);
     }
-    for (const byDest of arrivals.values()) for (const ps of byDest.values()) ps.sort((a, b) => a.timeToStation - b.timeToStation);
+    for (const byDest of arrivals.values()) for (const ps of byDest.values()) ps.sort((a, b) => a.due - b.due);
 
-    const found: { group: string; ordered: string[]; at: number; chain: Chain; meta: TflPrediction }[] = [];
+    const found: { group: string; ordered: string[]; at: number; chain: Chain; meta: Timed }[] = [];
     const seenSections = new Set<string>();
     for (const r of line.routes) {
       for (const ordered of [r, [...r].reverse()]) {
@@ -403,17 +416,17 @@ export class TflTracker implements TrainSource {
             if (destIdx < 0) continue;
             const first = ps[0];
             const runS = this.#lengthM(lineId, prev, station) / (defaults.speedKmh / 3.6) + START_STOP_S;
-            if (first.timeToStation > runS + AT_STATION_S) continue;
+            if ((first.due - now) / 1000 > runS + AT_STATION_S) continue;
             const section = `${prev}>${station}|${dest}`;
             if (seenSections.has(section)) continue;
             seenSections.add(section);
             // Follow the same train down the line: at each later station, the
             // first arrival after it reached the one before.
-            const chain: Chain = [{ key: station, tts: first.timeToStation }];
+            const chain: Chain = [{ key: station, due: first.due }];
             for (let k = i + 1; k <= destIdx; k++) {
-              const later = arrivals.get(ordered[k])?.get(dest)?.find((p) => p.timeToStation > chain[chain.length - 1].tts + 10);
+              const later = arrivals.get(ordered[k])?.get(dest)?.find((p) => p.due > chain[chain.length - 1].due + 10_000);
               if (!later) break;
-              chain.push({ key: ordered[k], tts: later.timeToStation });
+              chain.push({ key: ordered[k], due: later.due });
             }
             found.push({ group: `${lineId}|${dest}`, ordered, at: i, chain, meta: first });
           }
@@ -456,7 +469,7 @@ export class TflTracker implements TrainSource {
   #predictedSpeed(lineId: string, chain: Chain, dwellS: number): number | null {
     let dist = 0, time = 0;
     for (let i = 1; i < chain.length && i <= 4; i++) {
-      const running = chain[i].tts - chain[i - 1].tts - dwellS - START_STOP_S;
+      const running = (chain[i].due - chain[i - 1].due) / 1000 - dwellS - START_STOP_S;
       if (running < 15) continue;
       dist += this.#lengthM(lineId, chain[i - 1].key, chain[i].key);
       time += running;
@@ -478,7 +491,9 @@ export class TflTracker implements TrainSource {
     const nextPlace = paths.place(route[at])!;
     const prevKey = at > 0 ? route[at - 1] : undefined;
     const prevPlace = prevKey ? paths.place(prevKey) : undefined;
-    const tts = Math.max(0, chain[0]?.tts ?? 0);
+    // When it is due at the next station, and seconds from now until then.
+    const due = chain[0]?.due ?? now;
+    const tts = Math.max(0, (due - now) / 1000);
     // Only Underground train numbers are short and meaningful; Overground and
     // Elizabeth line ids are long trip references, and DLR ones are made up.
     const vehicle = line.mode === 'tube' ? id.slice(`TFL-${lineId}-`.length) : '';
@@ -509,13 +524,15 @@ export class TflTracker implements TrainSource {
         // Still standing at (or held outside) the previous station.
         view = { ...base, state: 'stopped', from: prevPlace, to: null, departedAt: now, runMs: 0, speedKmh: 0, toward: route[at] };
       } else {
-        const elapsedS = Math.max(0, runS - tts);
         view = {
           ...base,
           state: 'moving',
           from: prevPlace,
           to: nextPlace,
-          departedAt: now - elapsedS * 1000,
+          // Counted back from when it is due, so the same prediction polled
+          // again times it the same. One with more time than the section
+          // needs is just leaving.
+          departedAt: Math.min(now, due - runS * 1000),
           runMs: runS * 1000,
           // Timed from one station to the next, stopping at both.
           motion: { startsStopped: true, endsStopped: true, ...tflRates(line.mode) },
@@ -526,9 +543,19 @@ export class TflTracker implements TrainSource {
       here = at - 1;
     }
 
-    const expected = new Map(chain.map((c) => [c.key, now + c.tts * 1000]));
+    const expected = new Map(chain.map((c) => [c.key, c.due]));
     return { view, route, here, expected, missed: 0, platformAt: meta.naptanId };
   }
+}
+
+/**
+ * When (ms) TfL expects the train at the station. timeToStation counts from
+ * the prediction's timestamp, which can be a minute or more before `now`.
+ */
+function dueAt(p: TflPrediction, now: number): number {
+  return Date.parse(p.timestamp ?? '') + p.timeToStation * 1000
+    || Date.parse(p.expectedArrival ?? '')
+    || now + p.timeToStation * 1000;
 }
 
 function push<T>(map: Map<string, T[]>, key: string, value: T): void {
