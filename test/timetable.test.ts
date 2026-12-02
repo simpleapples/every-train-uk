@@ -142,6 +142,21 @@ describe('Timetable', () => {
     expect(stops[2]).toMatchObject({ arr: NOON + 19 * MIN, dep: NOON + 20 * MIN });
   });
 
+  it("gives the Continent's times, which the timetable has in Central European Time, in London's", async () => {
+    const eurostar = (uid: string, locs: Loc[]) => schedule({ uid, atoc: 'ES', headcode: '9I12', locs });
+    const t = await Timetable.fromLines([
+      ...TIPLOCS,
+      tiploc('STPANCI', '63631', 'ST PANCRAS INTL'),
+      tiploc('CHUNCTR', '89582', 'EUROTUNNEL BOUNDARY'),
+      tiploc('BRUXMID', '00850', 'BRUXELLES MIDI'),
+      eurostar('C20001', [{ tiploc: 'STPANCI', dep: '1200', pub: true }, { tiploc: 'CHUNCTR', pass: '1231' }, { tiploc: 'BRUXMID', arr: '1405', pub: true }]),
+      // Into Brussels after midnight there, 11:05pm in London.
+      eurostar('C20002', [{ tiploc: 'STPANCI', dep: '2130', pub: true }, { tiploc: 'CHUNCTR', pass: '2201' }, { tiploc: 'BRUXMID', arr: '0005', pub: true }]),
+    ], [DAY]);
+    expect(t.plannedStops('C20001', DAY)!.map((p) => p.arr ?? p.dep)).toEqual([NOON, NOON + 31 * MIN, NOON + 65 * MIN]);
+    expect(t.plannedStops('C20002', DAY)!.at(-1)!.arr).toBe(NOON + 11 * 60 * MIN + 5 * MIN);
+  });
+
   it('keeps the platform planned at each location', async () => {
     const locs: Loc[] = [{ ...LNER_LOCS[0], plat: '1A' }, LNER_LOCS[1], { ...LNER_LOCS[2], plat: '' }, { ...LNER_LOCS[3], plat: '3' }, LNER_LOCS[4]];
     const t = await load([schedule({ uid: 'C10001', locs }), schedule({ uid: 'C10002', headcode: '1S14', locs: [{ ...LNER_LOCS[0], plat: '3' }, ...LNER_LOCS.slice(1)] })]);

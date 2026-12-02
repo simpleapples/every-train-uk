@@ -27,7 +27,7 @@ export function meters(a: LonLat, b: LonLat): number {
   return Math.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * 110_574);
 }
 
-function simplify(points: LonLat[], toleranceM: number): LonLat[] {
+export function simplify(points: LonLat[], toleranceM: number): LonLat[] {
   if (points.length < 3) return points;
   const keep = new Uint8Array(points.length);
   keep[0] = keep[points.length - 1] = 1;

@@ -671,7 +671,8 @@ function extraHtml(t, d, now) {
   // Platforms are per stop, in the stop list.
   const parts = [];
   if (d?.load) parts.push(loadHtml(d.load));
-  if (now - t.reportedAt > 3 * 60_000) parts.push(`<span>Reported ${ago(now - t.reportedAt)}</span>`);
+  if (t.estimated) parts.push('<span data-tip="Nothing reports trains outside Great Britain: drawn by the timetable, as late as when last reported">Position from the timetable</span>');
+  else if (now - t.reportedAt > 3 * 60_000) parts.push(`<span>Reported ${ago(now - t.reportedAt)}</span>`);
   return parts.join('');
 }
 

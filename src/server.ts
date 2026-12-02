@@ -93,7 +93,10 @@ if (feedKind === 'demo') {
   // Junctions, yards and signals too, so freight trains can be drawn where they are.
   const timingPointsFile = new URL('../data/timing-points.json', import.meta.url);
   const timingPoints = existsSync(timingPointsFile) ? (JSON.parse(readFileSync(timingPointsFile, 'utf8')) as TimingPointTable) : undefined;
-  locations = LocationIndex.byStanox(stations, await loadStanox(creds), timingPoints);
+  // Eurostar's stations beyond the Channel Tunnel (scripts/build-continent.ts).
+  const continentFile = new URL('../data/continent.json', import.meta.url);
+  const abroad = existsSync(continentFile) ? (JSON.parse(readFileSync(continentFile, 'utf8')) as { stations: StationTable }).stations : {};
+  locations = LocationIndex.byStanox({ ...stations, ...abroad }, await loadStanox(creds), timingPoints);
   operatorName = liveOperatorName;
   feed = new NrodFeed({ ...nrodOptions, topic: env.NROD_TOPIC });
 } else {

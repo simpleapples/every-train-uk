@@ -13,6 +13,13 @@ export type StationTable = Record<string, Station>;
 /** STANOX -> TIPLOCs and a fallback name, as written by scripts/fetch-corpus.ts. */
 export type StanoxTable = Record<string, { tiplocs: string[]; name?: string }>;
 
+/**
+ * A place outside Great Britain: CORPUS numbers the Continent's from 00001 to
+ * 00999. Nothing reports trains there, and the timetable gives their times
+ * there in Central European Time.
+ */
+export const isAbroad = (key: string | null | undefined): boolean => Boolean(key && /^00\d{3}$/.test(key));
+
 export interface Place extends Station {
   key: string;
   /** A junction, yard, signal or crossing rather than a station. */

@@ -24,6 +24,7 @@
     "data:tfl": "node scripts/build-tfl.ts",
     "data:tfl-loads": "node scripts/build-tfl-loads.ts",
     "data:timing-points": "node scripts/build-timing-points.ts",
+    "data:continent": "node scripts/build-continent.ts",
     "data:audit": "node --max-old-space-size=4096 scripts/audit-locations.ts",
     "typecheck": "tsc",
     "test": "vitest run"

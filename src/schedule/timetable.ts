@@ -9,7 +9,7 @@
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createGunzip } from 'node:zlib';
-import { titleCase } from '../engine/locations.ts';
+import { isAbroad, titleCase } from '../engine/locations.ts';
 import type { PlannedStop } from '../feeds/feed.ts';
 
 /** What the train store needs to know about a train's schedule. */
@@ -359,24 +359,29 @@ export class Timetable implements ScheduleLookup {
     const out = new Int32Array(locations.length * STRIDE);
     let offset = 0;
     let last = -Infinity;
-    // Times only go forward; a smaller one has crossed midnight.
-    const time = (v: string | null | undefined) => {
+    // Times only go forward; a smaller one has crossed midnight. On the
+    // Continent they are Central European Time, an hour ahead of London's all
+    // year (both change their clocks on the same days).
+    const time = (v: string | null | undefined, ahead: number) => {
       const t = parseTime(v);
       if (t === NONE) return NONE;
-      if (t + offset < last) offset += 2880;
-      last = t + offset;
-      return last;
+      if (t - ahead + offset < last) offset += 2880;
+      last = t - ahead + offset;
+      // Before 1am there is the evening before in London: never the "none" mark.
+      return last === NONE ? last - 1 : last;
     };
     locations.forEach((l, i) => {
       const tiploc = l.tiploc_code?.trim() ?? '';
-      const arr = time(l.arrival);
-      const pass = time(l.pass);
-      const dep = time(l.departure);
+      const key = this.#stanoxOf.get(tiploc) ?? tiploc;
+      const ahead = isAbroad(key) ? 120 : 0;
+      const arr = time(l.arrival, ahead);
+      const pass = time(l.pass, ahead);
+      const dep = time(l.departure, ahead);
       const calls = hasPublic
         ? isPublic(l.public_arrival) || isPublic(l.public_departure)
         : pass === NONE && (arr !== NONE || dep !== NONE);
       const allowance = parseAllowance(l.engineering_allowance) + parseAllowance(l.pathing_allowance) + parseAllowance(l.performance_allowance);
-      out.set([this.#keyOf(this.#stanoxOf.get(tiploc) ?? tiploc), arr, dep, pass, calls ? 1 : 0, allowance, this.#platformOf(l.platform)], i * STRIDE);
+      out.set([this.#keyOf(key), arr, dep, pass, calls ? 1 : 0, allowance, this.#platformOf(l.platform)], i * STRIDE);
     });
     return out;
   }

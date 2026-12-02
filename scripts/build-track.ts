@@ -1,6 +1,7 @@
 // Builds data/track.json.gz: the GB rail network as a compact graph
 // (junction vertices + simplified track polylines), so trains can be moved
-// along real track instead of straight lines.
+// along real track instead of straight lines. With Eurostar's lines on the
+// Continent, from data/continent.json.
 //
 // Geometry comes from OpenFreeMap's OpenMapTiles vector tiles (OpenStreetMap
 // data): reliable to fetch, unlike the public Overpass servers, but lines are
@@ -152,6 +153,14 @@ for (const [key, [tx, ty]] of tiles) {
   }
 }
 console.log(`Decoded ${lines.length} line pieces`);
+
+// Eurostar's lines beyond the Channel Tunnel (see scripts/build-continent.ts).
+const CONTINENT = new URL('../data/continent.json', import.meta.url);
+if (existsSync(CONTINENT)) {
+  const { lines: abroad } = JSON.parse(await readFile(CONTINENT, 'utf8')) as { lines: LonLat[][] };
+  lines.push(...abroad);
+  console.log(`Added ${abroad.length} lines beyond the Channel Tunnel`);
+}
 
 // ---- Rebuild junctions: snap each line end onto the nearest other track ----
 

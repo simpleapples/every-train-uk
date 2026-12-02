@@ -12,11 +12,15 @@
 // berthPlaces.ts). They also draw it: a train is drawn leaving at the
 // describer's time for its report, to the second, and put back wherever a step
 // it makes on the way is learned to be, then on at the same pace.
+//
+// Beyond the Channel Tunnel nothing reports a train, so it is drawn there by
+// its timetable: as late as it last was in Great Britain, or on time before
+// it gets there.
 
 import type { FeedStatus, PlannedStop } from '../feeds/feed.ts';
 import type { ScheduleInfo, ScheduleLookup } from '../schedule/timetable.ts';
 import { type BerthPlaces, berthKey } from './berthPlaces.ts';
-import type { LocationIndex, Place } from './locations.ts';
+import { isAbroad, type LocationIndex, type Place } from './locations.ts';
 import { type Motion, railRates } from './motion.ts';
 import { PredictionErrors, type PredictionSummary, type ScoredRun, StepErrors, type StepErrorSummary } from './predictionErrors.ts';
 import { drawnShareAt, shareAt, timeAtShare } from './runProfile.ts';
@@ -73,6 +77,8 @@ export interface TrainView {
   /** Where the train started and where it terminates (National Rail: from its schedule). */
   origin?: string;
   destination?: string;
+  /** Drawn by its timetable alone, where nothing reports it (beyond the Channel Tunnel). */
+  estimated?: boolean;
 }
 
 /** Everything needed to carry trains over a server restart. */
@@ -325,6 +331,8 @@ export class TrainStore {
     fixes: { exactStarts: 0, lateStarts: 0, steps: 0, tooFast: 0, moved: 0 },
   };
   #berthPredictions = new PredictionErrors(['fixed']);
+  /** Each schedule's placed stops, if any of them is abroad; null if none is. */
+  #abroadPlans = new WeakMap<ScheduleInfo, PlannedStop[] | null>();
   #stepErrors = new StepErrors();
   #fixing = true;
 
@@ -425,9 +433,10 @@ export class TrainStore {
     this.#berthFeed = status;
   }
 
-  /** Drops trains that terminated a while ago or stopped reporting. */
+  /** Moves trains on abroad by their timetable, and drops those that terminated a while ago or stopped reporting. */
   prune(now: number): void {
     for (const [id, rec] of this.#trains) {
+      this.#abroad(rec, now);
       const v = rec.view;
       const idle = now - rec.lastSeen;
       if (v?.state === 'terminated' && idle > TERMINATED_LINGER_MS) this.#remove(id);
@@ -551,6 +560,9 @@ export class TrainStore {
       // The day the train starts, YYYY-MM-DD.
       runDate: body.tp_origin_timestamp?.slice(0, 10) || undefined,
     });
+    // At once: one coming from abroad is drawn there before it reports.
+    const rec = this.#trains.get(id)!;
+    if (rec.uid && rec.runDate) rec.schedule = this.#timetable?.byUid(rec.uid, rec.runDate);
   }
 
   #move(body: MovementBody, receivedAt: number): void {
@@ -606,7 +618,8 @@ export class TrainStore {
       measuredSection: rec.measured?.section,
       topKmh: topKmhOf(rec),
     };
-    const next = this.#locations.get(body.next_report_stanox);
+    // Not abroad, where nothing reports it: its timetable draws it there (see #abroad).
+    const next = isAbroad(body.next_report_stanox) ? undefined : this.#locations.get(body.next_report_stanox);
     const runMin = Number(body.next_report_run_time);
     // Places report an arrival for trains running through as well. The
     // timetable says whether the train stops here; without it, a junction or
@@ -744,6 +757,104 @@ export class TrainStore {
       if (p.key === nextKey) return { endsStopped: p.call || p.arr !== undefined, allowanceMs };
     }
     return { allowanceMs: 0 };
+  }
+
+  /**
+   * A train abroad, beyond the last place in Great Britain it reported at (or
+   * before the first), drawn where its timetable has it, as late as it last
+   * was. Kept on the map while it runs there, and terminated at the end.
+   */
+  #abroad(rec: TrainRecord, now: number): void {
+    const plan = rec.schedule && this.#abroadPlan(rec.schedule);
+    // Ended here. TRUST may end it at the tunnel, where it leaves Great Britain: carried on.
+    if (!plan || (rec.view?.state === 'terminated' && rec.view.estimated)) return;
+    const last = rec.history.at(-1);
+    let points: { place: Place; arr: number; dep: number; stops: boolean }[];
+    let delayMs = 0;
+    let ends: boolean;
+    const point = (p: PlannedStop, shift: number) => {
+      const arr = (p.arr ?? p.dep)! + shift;
+      return { place: this.#locations.get(p.key)!, arr, dep: (p.dep ?? p.arr)! + shift, stops: p.call || p.arr !== undefined };
+    };
+    if (last) {
+      // Gone abroad: everything after where it last reported is abroad.
+      const i = plan.findLastIndex((p) => p.key === last.key);
+      if (i < 0 || i === plan.length - 1 || !plan.slice(i + 1).every((p) => isAbroad(p.key))) return;
+      delayMs = last.delayMin * 60_000;
+      const left = last.dep ?? last.arr ?? rec.view?.departedAt ?? now;
+      points = [{ ...point(plan[i], delayMs), arr: left, dep: left }, ...plan.slice(i + 1).map((p) => point(p, delayMs))];
+      ends = true;
+    } else {
+      // Still to come: from where it starts abroad to the first place it reports at.
+      const g = plan.findIndex((p) => !isAbroad(p.key));
+      if (g <= 0) return;
+      points = plan.slice(0, g + 1).map((p) => point(p, 0));
+      ends = false;
+    }
+    if (now < points[0].dep) {
+      // Kept until it sets off.
+      if (!last) rec.lastSeen = now;
+      return;
+    }
+    const k = points.findLastIndex((p) => p.dep <= now);
+    const at = k + 1 < points.length && now >= points[k + 1].arr ? k + 1 : k;
+    const headcode = rec.headcode ?? headcodeOf(rec.id);
+    const base = {
+      id: rec.id,
+      headcode,
+      toc: rec.toc,
+      operator: this.#operatorName(rec.toc, rec.schedule?.atoc),
+      origin: rec.schedule?.origin,
+      destination: rec.schedule?.destination,
+      freight: NON_PASSENGER_CLASSES.has(headcode[0]),
+      delayMin: rec.view?.delayMin ?? last?.delayMin ?? 0,
+      reportedAt: rec.view?.reportedAt ?? points[0].dep,
+      topKmh: topKmhOf(rec),
+      measuredKmh: rec.view?.measuredKmh,
+      measuredSection: rec.view?.measuredSection,
+      estimated: true,
+    };
+    let view: TrainView;
+    if (at === points.length - 1) {
+      // There: at the end of its run, or at the first place it reports at, waiting for that report.
+      if (!ends) return;
+      view = { ...base, state: 'terminated', from: points[at].place, departedAt: points[at].arr, to: null, runMs: 0, speedKmh: 0 };
+    } else if (at > k) {
+      view = { ...base, state: 'stopped', from: points[at].place, departedAt: points[at].arr, to: null, runMs: 0, speedKmh: 0, toward: points[at + 1].place.key };
+    } else {
+      const [a, b] = [points[k], points[k + 1]];
+      const runMs = Math.max(60_000, b.arr - a.dep);
+      view = {
+        ...base,
+        state: 'moving',
+        from: a.place,
+        to: b.place,
+        departedAt: a.dep,
+        runMs,
+        motion: { startsStopped: a.stops, endsStopped: b.stops, ...railRates(headcode, rec.schedule) },
+        speedKmh: capped(this.#speedKmh(a.place.key, b.place.key, runMs), base.topKmh),
+      };
+    }
+    rec.lastSeen = now;
+    const was = rec.view;
+    if (was?.estimated && was.state === view.state && was.from.key === view.from.key && was.to?.key === view.to?.key && was.departedAt === view.departedAt) return;
+    rec.timing = undefined;
+    rec.view = view;
+    this.#index(rec);
+    this.#changed.add(rec.id);
+    this.#removed.delete(rec.id);
+  }
+
+  /** The schedule's placed stops, if it runs abroad (and has times there); otherwise null. */
+  #abroadPlan(schedule: ScheduleInfo): PlannedStop[] | null {
+    let plan = this.#abroadPlans.get(schedule);
+    if (plan === undefined) {
+      const stops = this.#timetable?.plannedStops?.(schedule.uid, schedule.date)
+        ?.filter((p) => this.#locations.get(p.key) && (p.arr ?? p.dep) !== undefined);
+      plan = stops?.some((p) => isAbroad(p.key)) ? stops : null;
+      this.#abroadPlans.set(schedule, plan);
+    }
+    return plan;
   }
 
   #record(rec: TrainRecord, body: MovementBody, at: number, delayMin: number): void {
