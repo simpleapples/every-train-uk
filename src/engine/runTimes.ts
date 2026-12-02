@@ -88,10 +88,14 @@ export class RunTimes {
     };
   }
 
-  get stats(): { sections: number; runs: number } {
-    let runs = 0;
-    for (const s of this.#sections.values()) runs += s.runs.length;
-    return { sections: this.#sections.size, runs };
+  /** Sections with runs, the runs kept, and the sections with enough of them to be timed by. */
+  get stats(): { sections: number; runs: number; timed: number } {
+    let runs = 0, timed = 0;
+    for (const s of this.#sections.values()) {
+      runs += s.runs.length;
+      if (s.runs.length >= MIN_RUNS) timed++;
+    }
+    return { sections: this.#sections.size, runs, timed };
   }
 
   /** Whether anything was recorded since the last export. */

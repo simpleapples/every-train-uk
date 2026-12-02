@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { LocationIndex } from '../src/engine/locations.ts';
 import { PathService } from '../src/engine/paths.ts';
-import { platformNumber, type TflData, type TflPrediction, TflTracker } from '../src/tfl/tflTracker.ts';
+import { RunTimes } from '../src/engine/runTimes.ts';
+import { platformNumber, type TflData, type TflOptions, type TflPrediction, TflTracker } from '../src/tfl/tflTracker.ts';
 
 // Four-station lines, A-B-C-D, roughly 1 km apart (no track data, so
 // straight-line distances).
@@ -9,6 +10,7 @@ const data: TflData = {
   lines: {
     central: { name: 'Central', mode: 'tube', color: '#E32017', routes: [['A', 'B', 'C', 'D']] },
     dlr: { name: 'DLR', mode: 'dlr', color: '#00A4A7', routes: [['A', 'B', 'C', 'D']] },
+    windrush: { name: 'Windrush', mode: 'overground', color: '#EF4D5E', routes: [['A', 'B', 'C', 'D']] },
   },
   stations: {
     A: { name: 'Alpha', lat: 51.5, lon: -0.2 },
@@ -20,9 +22,9 @@ const data: TflData = {
 const locations = LocationIndex.byKey(data.stations);
 const NOW = Date.UTC(2026, 10, 1, 9, 0, 0);
 
-function tracker() {
+function tracker(opts: TflOptions = {}) {
   const paths = new PathService(locations, null);
-  return new TflTracker(data, locations, () => paths);
+  return new TflTracker(data, locations, () => paths, opts);
 }
 
 function pred(naptanId: string, tts: number, extra: Partial<TflPrediction> = {}): TflPrediction {
@@ -166,6 +168,129 @@ describe('TflTracker: trains with numbers', () => {
     t.update([], NOW + 60_000);
     expect(t.snapshot()).toHaveLength(0);
     expect(t.drainChanges().removals).toEqual(['TFL-central-261']);
+  });
+});
+
+describe("TflTracker: the Underground's location text", () => {
+  // Predictions made at `ms` past NOW, all carrying the same location text.
+  const at = (ms: number, text: string, preds: [string, number][], vehicleId = '261') =>
+    preds.map(([station, tts]) => pred(station, tts, { vehicleId, timestamp: new Date(NOW + ms).toISOString(), currentLocation: text }));
+
+  it('keeps a train at the station the text says it is standing at', () => {
+    const t = tracker();
+    // Charlie is still predicted a minute away, but the train is there.
+    t.update(at(0, 'At Charlie Platform 1', [['C', 60], ['D', 180]]), NOW);
+    expect(t.snapshot()[0]).toMatchObject({ state: 'stopped', toward: 'D' });
+    expect(t.snapshot()[0].from.name).toBe('Charlie');
+    expect(t.locationStats(NOW)).toMatchObject({ on: true, atStation: 1 });
+  });
+
+  it('keeps running a train to a station TfL stopped predicting before it got there', () => {
+    const t = tracker();
+    t.update(at(0, 'Between Bravo and Charlie', [['C', 40], ['D', 160]]), NOW);
+    // Charlie has gone from its predictions, but the train is still approaching it.
+    t.update(at(35_000, 'Approaching Charlie', [['D', 125]]), NOW + 35_000);
+    const [v] = t.snapshot();
+    expect(v.state).toBe('moving');
+    expect([v.from.name, v.to?.name]).toEqual(['Bravo', 'Charlie']);
+    expect(v.departedAt + v.runMs).toBe(NOW + 40_000);
+    expect(t.describe(v.id)!.next?.name).toBe('Charlie');
+  });
+
+  it('draws a train from when the text showed it leaving', () => {
+    const t = tracker();
+    t.update(at(0, 'At Bravo Platform 1', [['C', 100], ['D', 220]]), NOW);
+    t.update(at(40_000, 'Left Bravo', [['C', 70], ['D', 190]]), NOW + 40_000);
+    const [v] = t.snapshot();
+    // It left between the two predictions.
+    expect(v).toMatchObject({ state: 'moving', departedAt: NOW + 20_000, runMs: 90_000 });
+    expect(t.locationStats(NOW).fromDeparture).toBe(1);
+  });
+
+  // Five trains run Bravo to Charlie in 60 s: left between 0 and 30 s, there between 60 and 90 s.
+  const fiveRuns = (t: TflTracker) => {
+    const all = (ms: number, text: string, preds: [string, number][]) => ['1', '2', '3', '4', '5'].flatMap((v) => at(ms, text, preds, v));
+    t.update(all(0, 'At Bravo Platform 1', [['C', 120], ['D', 240]]), NOW);
+    t.update(all(30_000, 'Left Bravo', [['C', 90], ['D', 210]]), NOW + 30_000);
+    t.update(all(60_000, 'Between Bravo and Charlie', [['C', 30], ['D', 150]]), NOW + 60_000);
+    t.update(all(90_000, 'At Charlie', [['C', 5], ['D', 120]]), NOW + 90_000);
+  };
+
+  it('learns how long runs between stations take, and times the section by them', () => {
+    const runTimes = new RunTimes();
+    const t = tracker({ runTimes });
+    fiveRuns(t);
+    const leg = { from: 'B', to: 'C', profile: 'tfl:central', startsStopped: true, endsStopped: true };
+    expect(runTimes.estimate(leg)?.ms).toBe(60_000);
+    // A train with nothing seen of its departure runs the section in the usual time.
+    t.update(at(120_000, 'Between Bravo and Charlie', [['C', 50], ['D', 170]], '77'), NOW + 120_000);
+    expect(t.snapshot().find((v) => v.id === 'TFL-central-77')).toMatchObject({ runMs: 60_000, departedAt: NOW + 110_000 });
+  });
+
+  it('scores where trains were drawn against where the text later showed them', () => {
+    const t = tracker({ runTimes: new RunTimes() });
+    fiveRuns(t);
+    const { positions } = t.locationStats(NOW + 90_000);
+    expect(positions.depart?.seen).toBe(5);
+    expect(positions.arrive?.seen).toBe(5);
+    expect(positions.midRun?.seen).toBe(15);
+    // Drawn standing at Bravo when it left; a little short of Charlie when it got there.
+    expect(positions.depart!.kmOff.p50).toBe(0);
+    expect(positions.arrive!.kmOff.p50).toBeGreaterThan(0);
+    expect(positions.arrive!.kmOff.p50).toBeLessThan(0.2);
+  });
+
+  it('times a section by its usual run with no text at all', () => {
+    const t = tracker({ runTimes: new RunTimes() });
+    fiveRuns(t);
+    t.update([pred('C', 50, { vehicleId: '88', timestamp: new Date(NOW + 120_000).toISOString() }), pred('D', 170, { vehicleId: '88', timestamp: new Date(NOW + 120_000).toISOString() })], NOW + 120_000);
+    expect(t.snapshot().find((v) => v.id === 'TFL-central-88')).toMatchObject({ state: 'moving', runMs: 60_000, departedAt: NOW + 110_000 });
+  });
+
+  it("seen leaving, a train is due between TfL's time and the usual run from then", () => {
+    const t = tracker({ runTimes: new RunTimes() });
+    fiveRuns(t);
+    t.update(at(120_000, 'At Bravo Platform 1', [['C', 100], ['D', 220]], '99'), NOW + 120_000);
+    t.update(at(150_000, 'Left Bravo', [['C', 80], ['D', 200]], '99'), NOW + 150_000);
+    // Left at 135 s; TfL says Charlie at 230 s, the usual run 195 s.
+    expect(t.snapshot().find((v) => v.id === 'TFL-central-99')).toMatchObject({ state: 'moving', departedAt: NOW + 135_000, runMs: 77_500 });
+  });
+
+  it('keeps a train where the newer predictions put it when TfL serves an older copy', () => {
+    const t = tracker();
+    t.update(at(60_000, 'At Charlie Platform 1', [['C', 60], ['D', 180]]), NOW + 60_000);
+    t.update(at(30_000, 'Between Bravo and Charlie', [['C', 90], ['D', 210]]), NOW + 90_000);
+    expect(t.snapshot()[0].state).toBe('stopped');
+    expect(t.snapshot()[0].from.name).toBe('Charlie');
+  });
+
+  it('does not time a departure from text more than a minute apart', () => {
+    const t = tracker();
+    t.update(at(0, 'At Bravo Platform 1', [['C', 160], ['D', 280]]), NOW);
+    t.update(at(90_000, 'Left Bravo', [['C', 70], ['D', 190]]), NOW + 90_000);
+    const stats = t.locationStats(NOW + 90_000);
+    expect(stats.positions.depart).toBeUndefined();
+    expect(stats.fromDeparture).toBe(0);
+  });
+
+  it('reads no location text for other networks', () => {
+    const t = tracker();
+    t.update(at(0, 'At Charlie Platform 1', [['C', 60], ['D', 180]]).map((p) => ({ ...p, lineId: 'windrush' })), NOW);
+    expect(t.snapshot()[0].state).toBe('moving');
+    expect(t.locationStats(NOW).atStation).toBe(0);
+  });
+
+  it('draws from predictions alone when told to, still learning', () => {
+    const runTimes = new RunTimes();
+    const t = tracker({ runTimes, useLocations: false });
+    t.update(at(0, 'At Charlie Platform 1', [['C', 60], ['D', 180]]), NOW);
+    expect(t.snapshot()[0].state).toBe('moving');
+    fiveRuns(t);
+    expect(runTimes.stats).toEqual({ sections: 1, runs: 5, timed: 1 });
+    expect(t.locationStats(NOW)).toMatchObject({ on: false, atStation: 0, fromDeparture: 0 });
+    // Nor timed by the learned run.
+    t.update([pred('C', 50, { vehicleId: '88', timestamp: new Date(NOW + 120_000).toISOString() }), pred('D', 170, { vehicleId: '88', timestamp: new Date(NOW + 120_000).toISOString() })], NOW + 120_000);
+    expect(t.snapshot().find((v) => v.id === 'TFL-central-88')!.runMs).not.toBe(60_000);
   });
 });
 

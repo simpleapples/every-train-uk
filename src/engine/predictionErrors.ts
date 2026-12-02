@@ -189,3 +189,42 @@ export class StepErrors {
     return value;
   }
 }
+
+/** Where a train was seen to be against where it was drawn: arriving, leaving, or between the two. */
+export type Sighting = 'arrive' | 'depart' | 'midRun';
+
+/**
+ * How far from where they were seen trains were drawn, by when they were
+ * seen: arriving at a station, leaving one, or on the way between the two
+ * (where a train running the usual way between those times would have been).
+ */
+export type PositionErrorSummary = { windowMin: number } & Partial<Record<Sighting, { seen: number; kmOff: Spread }>>;
+
+// A busy hour is about 9,000 sightings.
+const MAX_SIGHTINGS = 50_000;
+
+export class PositionErrors {
+  #seen: { at: number; kind: Sighting; km: number }[] = [];
+  #summary?: { now: number; value: PositionErrorSummary };
+
+  add(kind: Sighting, at: number, km: number): void {
+    if (!Number.isFinite(km)) return;
+    this.#seen.push({ at, kind, km });
+    if (this.#seen.length > MAX_SIGHTINGS) this.#seen.splice(0, this.#seen.length - MAX_SIGHTINGS);
+  }
+
+  /** Over the hour before `now` (as of up to SUMMARY_EVERY_MS earlier). */
+  summary(now: number): PositionErrorSummary {
+    const last = this.#summary;
+    if (last && now >= last.now && now - last.now < SUMMARY_EVERY_MS) return last.value;
+    const since = now - WINDOW_MS;
+    this.#seen = this.#seen.filter((s) => s.at >= since);
+    const value: PositionErrorSummary = { windowMin: WINDOW_MS / 60_000 };
+    for (const kind of ['arrive', 'depart', 'midRun'] as const) {
+      const km = this.#seen.filter((s) => s.kind === kind).map((s) => s.km);
+      if (km.length) value[kind] = { seen: km.length, kmOff: spread(km) };
+    }
+    this.#summary = { now, value };
+    return value;
+  }
+}

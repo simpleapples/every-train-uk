@@ -22,7 +22,7 @@ describe('RunTimes', () => {
     expect(r.estimate({ ...leg, profile: 't:DMU/158' })).toBeUndefined();
     expect(r.estimate({ ...leg, startsStopped: false })).toBeUndefined();
     expect(r.estimate({ ...leg, endsStopped: true })).toBeUndefined();
-    expect(r.stats).toEqual({ sections: 1, runs: 5 });
+    expect(r.stats).toEqual({ sections: 1, runs: 5, timed: 1 });
   });
 
   it('keeps only the most recent runs', () => {

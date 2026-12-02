@@ -34,8 +34,9 @@ try { process.loadEnvFile(); } catch { /* no .env file */ }
 const env = process.env;
 const port = Number(env.PORT ?? 3000);
 const feedKind = env.FEED ?? 'demo';
-// Live mode keeps the downloaded timetable, CORPUS and its trains here, so a
-// restart (or a new container on the same volume) carries on where it was.
+// Live mode keeps the downloaded timetable, CORPUS and its trains here, and
+// both modes the Underground's learned run times, so a restart (or a new
+// container on the same volume) carries on where it was.
 const stateDir = resolve(env.STATE_DIR ?? fileURLToPath(new URL('../state', import.meta.url)));
 const SAVE_EVERY_MS = 30_000;
 // Section run times change slowly and the file is larger.
@@ -134,6 +135,12 @@ store.setBerthFixes(env.BERTH_FIX !== 'off');
 if (feed.plannedStops) store.setPlannedStops(feed.plannedStops.bind(feed));
 
 const sources: TrainSource[] = [];
+let tflRunTimes: RunTimes | null = null;
+const tflRunTimesFile = join(stateDir, 'tfl-runtimes.json');
+// (Saved with writeState, below; only ever called after start-up.)
+const saveTflRunTimes = () => {
+  if (tflRunTimes?.dirty) writeState(tflRunTimesFile, tflRunTimes.exportState(Date.now()));
+};
 // One path service per TfL line, each on that line's own track.
 const tflPaths = new Map<string, PathService>();
 const TFL_PATH_OPTIONS = { radiusM: 500, maxSnaps: 24, offTrackWeight: 5 };
@@ -153,7 +160,23 @@ if (tflOn) {
   }
   const missing = Object.keys(tflData.lines).filter((id) => !tracks[id]);
   const loads = TflLoads.load(new URL('../data/tfl-loads.json.gz', import.meta.url));
-  sources.push(new TflTracker(tflData, tflLocations, (lineId) => tflPaths.get(lineId)!, { appKey: env.TFL_APP_KEY, loads }));
+  // Underground runs between stations, learned from TfL's location text and
+  // kept across restarts (TFL_LOCATIONS=off draws from predictions alone).
+  tflRunTimes = new RunTimes();
+  if (existsSync(tflRunTimesFile)) {
+    try {
+      const n = tflRunTimes.importState(JSON.parse(readFileSync(tflRunTimesFile, 'utf8')) as RunTimesState);
+      console.log(`Restored Underground run times for ${n} sections`);
+    } catch (err) {
+      console.warn(`Could not restore Underground run times: ${(err as Error).message}`);
+    }
+  }
+  setInterval(() => {
+    try { saveTflRunTimes(); } catch (err) { console.warn(`Could not save Underground run times: ${(err as Error).message}`); }
+  }, SAVE_RUN_TIMES_EVERY_MS);
+  sources.push(new TflTracker(tflData, tflLocations, (lineId) => tflPaths.get(lineId)!, {
+    appKey: env.TFL_APP_KEY, loads, runTimes: tflRunTimes, useLocations: env.TFL_LOCATIONS !== 'off',
+  }));
   console.log(`TfL: ${Object.keys(tflData.lines).length} lines${missing.length ? ` (straight lines for ${missing.join(', ')})` : ''}`);
 }
 
@@ -329,6 +352,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       try { saveRunTimes(); } catch { /* best effort on the way out */ }
       try { saveBerths(); } catch { /* best effort on the way out */ }
     }
+    try { saveTflRunTimes(); } catch { /* best effort on the way out */ }
     app.close();
     process.exit(0);
   });

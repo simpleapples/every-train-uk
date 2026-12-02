@@ -49,6 +49,20 @@ export function lineLengthM(line: LonLat[]): number {
   return len;
 }
 
+/** The point `m` metres along a line (its ends beyond it). */
+export function pointAlong(line: LonLat[], m: number): LonLat {
+  if (m <= 0) return line[0];
+  for (let i = 1; i < line.length; i++) {
+    const d = distanceM(line[i - 1], line[i]);
+    if (m <= d && d > 0) {
+      const f = m / d;
+      return [line[i - 1][0] + (line[i][0] - line[i - 1][0]) * f, line[i - 1][1] + (line[i][1] - line[i - 1][1]) * f];
+    }
+    m -= d;
+  }
+  return line[line.length - 1];
+}
+
 const cellKey = (latCell: number, lonCell: number) => (latCell + 20_000) * 100_000 + (lonCell + 50_000);
 
 class MinHeap {

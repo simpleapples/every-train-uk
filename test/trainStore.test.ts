@@ -437,7 +437,7 @@ describe('TrainStore', () => {
         '87701>86021|ss|c:61/1': [T0 + 24 * 60_000, 24 * 60],
         '86021>70011|ss|c:61/1': [T0 + 50 * 60_000, 24 * 60],
       });
-      expect(store.stats.runTimes).toEqual({ sections: 2, runs: 2 });
+      expect(store.stats.runTimes).toEqual({ sections: 2, runs: 2, timed: 0 });
     });
 
     it('keys a run by whether the timetable has the train stop or run through, as it was planned', () => {
