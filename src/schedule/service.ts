@@ -82,6 +82,18 @@ const RESERVATIONS: Record<string, Feature> = {
   E: { id: 'bike', label: 'Bike reservations required' },
 };
 
+// Classes whose saloons are air-conditioned, and groups of classes that all are; the
+// timetable doesn't say, so it goes by class. Not listed: those without it (Sprinters,
+// 165s, 313-321s, 376s, 455s, 465s and 466s) and those not checked.
+const AIR_CONDITIONED = new Set([
+  '331', '333', '345', '350', '357', '360', '373', '374', '375', '377', '378', '379', '380', '385', '387', '390',
+  '395', '397', '444', '450', '458', '700', '701', '707', '710', '717', '720', '730', '745', '755', '756', '777',
+  '800', '801', '802', '803', '805', '807', '810',
+  '158', '159', '166', '168', '170', '171', '172', '175', '180', '185', '195', '196', '197', '220', '221', '222', '231',
+  '158/168/170/175', '220/221',
+]);
+const AIR_CON: Feature = { id: 'air-con', label: 'Air-conditioned' };
+
 // Electric units that only pick up from a third rail (Southern region, Merseyrail, Island Line).
 const THIRD_RAIL = /^(375|376|377|444|450|455|456|458|465|466|483|484|507|508|701|707|777)$/;
 // Groups of classes that look alike enough to draw as their first; the others
@@ -97,13 +109,15 @@ export function describeService(info: ScheduleInfo | undefined): ServiceDetails 
   const c = info?.service;
   if (!c) return undefined;
   const hauled = c.power === 'D' || c.power === 'E' || c.power === 'ED';
+  const cls = classOf(c);
   const features = [
     c.seating === 'B' ? { id: 'first', label: 'First class' } as const : undefined,
     c.sleepers ? { id: 'sleeper', label: 'Sleeper' } as const : undefined,
     ...[...(c.catering ?? '')].map((k) => CATERING[k]),
     RESERVATIONS[c.reservations ?? ''],
+    // An HST's Mark 3 coaches are air-conditioned too.
+    c.power === 'HST' || (cls && AIR_CONDITIONED.has(cls)) ? AIR_CON : undefined,
   ].filter((f): f is Feature => Boolean(f));
-  const cls = classOf(c);
   const details: ServiceDetails = {
     stock: cls ? classLabel(cls, info.atoc) : c.power && POWER[c.power],
     drawClass: drawClassOf(cls, c.power),

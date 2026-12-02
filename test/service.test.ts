@@ -13,8 +13,21 @@ describe('describeService', () => {
       traction: 'electric',
       maxMph: 125,
       tonnes: undefined,
-      features: [{ id: 'first', label: 'First class' }, { id: 'trolley', label: 'Trolley' }],
+      features: [{ id: 'first', label: 'First class' }, { id: 'trolley', label: 'Trolley' }, { id: 'air-con', label: 'Air-conditioned' }],
     });
+  });
+
+  it('says a train is air-conditioned by its class, never when the class is unknown or has none', () => {
+    const airCon = (c: ServiceCodes) => describeService(info('ZZ', c))?.features.some((f) => f.id === 'air-con');
+    expect(airCon({ power: 'EMU', timingLoad: '377' })).toBe(true);
+    expect(airCon({ power: 'DMU', timingLoad: 'E' })).toBe(true); // 158, 168, 170 and 175 all have it
+    expect(airCon({ power: 'HST' })).toBe(true);
+    expect(airCon({ power: 'EMU', timingLoad: '455' })).toBe(false);
+    expect(airCon({ power: 'EMU', timingLoad: '376' })).toBe(false);
+    expect(airCon({ power: 'DMU', timingLoad: 'S' })).toBe(false); // Sprinters
+    expect(airCon({ power: 'DMU', timingLoad: 'T' })).toBe(false); // 165s haven't, 166s have
+    expect(airCon({ power: 'EMU', speed: '100' })).toBe(false); // class not known
+    expect(airCon({ power: 'D', timingLoad: '1600' })).toBe(false);
   });
 
   it("uses an operator's own name for its Hitachi trains", () => {
