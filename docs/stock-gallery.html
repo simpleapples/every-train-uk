@@ -24,7 +24,10 @@ const groups={
  'Diesel units':['150','153','155','156','158','159','165','166','168','170','171','172','175','180','185','195','196','197','220','221','222','230','231','755','756'],
  'London Underground and DLR':['lu1972','lu1973','lu1992','lu1995','lu1996','lu2009','lu2024','luS7','luS8','dlrB07','dlrB23'],
  'Locomotives, coaches, wagons':['hst','66','70','59','60','67','68','88','90','91','92','73','57','93'],
+ 'Class not known: plain, in the operator\'s colours':['plainEmu','plainEmuDc','plainDmu','plainFast','plainFastDiesel'],
 };
+// The plain ones have no operator of their own: shown in an example's colours.
+const EXAMPLE_OP={plainEmu:'ScotRail',plainEmuDc:'Southern',plainDmu:'East Midlands Railway',plainFast:'Lumo',plainFastDiesel:'Grand Central'};
 function rowsFor(cls){
  if(cls==='hst'){const op='GWR';const v=[{cls:'43',cab:true,op},{cls:'mk3',op},{cls:'mk3',op},{cls:'mk3',op},{cls:'mk3',op},{cls:'43',cab:true,flip:true,rear:true,op}];return {label:'HST: 2 × Class 43 + Mark 3 coaches',det:v.slice(0,2),full:v};}
  const s=CLASSES[cls];
@@ -38,8 +41,9 @@ function rowsFor(cls){
   else train=[{cls,cab:true,op},{cls:'intermodal',op},{cls:'intermodal',op},{cls:cls==='60'?'tank':'hopper',op},{cls:cls==='60'?'tank':'hopper',op}];
   return {label:`${s.label} · ${train[0].op}`,det:train.slice(0,2),full:train};
  }
- const v=unitOf(cls);
- return {label:`${s.label} · ${s.op} · ${v.length} car${v.length>1?'s':''}`,det:v.slice(0,Math.min(2,v.length)),full:v};
+ const op=s.op??EXAMPLE_OP[cls];
+ const v=unitOf(cls,undefined,op);
+ return {label:`${s.label} · ${op} · ${v.length} car${v.length>1?'s':''}`,det:v.slice(0,Math.min(2,v.length)),full:v};
 }
 let html='';
 const gi=q.get('g');

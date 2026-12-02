@@ -57,6 +57,23 @@
       light: [0.3, 2.05],
       mask: '#1a1f24',
     },
+    // A unit whose class isn't known: a plain modern cab, upright with a slight rake.
+    plain: {
+      cab: 1.4,
+      shape: (L, h) => `M1.25,0 ${tail(L, h)} L0.25,${h} Q0.04,${h} 0.05,${h - 0.25} L0.12,1.5 L0.34,0.45 Q0.45,0 1.25,0 Z`,
+      screen: 'M1.12,0.3 L0.55,0.3 Q0.45,0.33 0.42,0.46 L0.22,1.42 L1.12,1.42 Z',
+      front: (h) => `M0,1.42 L0.85,1.42 L0.85,${h} L0,${h} Z`,
+      light: [0.3, 2.05],
+    },
+    // A high-speed train whose class isn't known: a long smooth nose.
+    plainFast: {
+      cab: 3.0,
+      shape: (L, h) => `M3.0,0 ${tail(L, h)} L0.4,${h} Q0.06,${h} 0.05,${h - 0.2} C0.03,2.2 0.14,1.75 0.42,1.3 C0.85,0.55 1.75,0 3.0,0 Z`,
+      screen: 'M2.85,0.28 C2.0,0.3 1.38,0.6 1.02,1.15 L2.55,1.2 Z',
+      front: (h) => `M0,1.3 C0.45,1.3 1.0,1.3 1.5,1.3 L1.35,${h} L0,${h} Z`,
+      light: [0.4, 2.0],
+      mask: '#1a1f24',
+    },
     // Aventra (345, 701, 710, 720, 730): a smooth forward-leaning nose.
     aventra: {
       cab: 2.3,
@@ -412,6 +429,12 @@
     'luS8': U({ nose: 'sstock', doors: [0.18, 0.5, 0.82], doorW: 1.6, len: 15.6, h: 2.65, win: { style: 'band', w: 1.0, gap: 0.3 }, cars: 8, power: 'dc', op: 'Metropolitan line', label: 'S8 Stock', open: true }),
     'dlrB07': U({ nose: 'dlr', doors: [0.25, 0.75], doorW: 1.5, len: 14, h: 2.5, win: { style: 'band', w: 1.2, gap: 0.3 }, cars: 6, power: 'dc', op: 'DLR', label: 'DLR B07', jacobs: true, driverless: true }),
     'dlrB23': U({ nose: 'dlr', doors: [0.2, 0.5, 0.8], doorW: 1.5, len: 17, h: 2.5, win: { style: 'band', w: 1.2, gap: 0.3 }, cars: 5, power: 'dc', op: 'DLR', label: 'DLR B23', open: true, driverless: true }),
+    // Class not known: a plain train of its kind, shown in its operator's colours.
+    plainEmu: U({ nose: 'plain', doors: [0.3, 0.7], power: 'ac', label: 'Electric unit, class not known' }),
+    plainEmuDc: U({ nose: 'plain', doors: [0.3, 0.7], power: 'dc', label: 'Third-rail electric unit, class not known' }),
+    plainDmu: U({ nose: 'plain', doors: [0.25, 0.75], doorW: 1.3, len: 23, cars: 2, power: 'diesel', label: 'Diesel unit, class not known' }),
+    plainFast: U({ nose: 'plainFast', doors: [0.07, 0.93], doorW: 0.85, leaves: 1, len: 24, win: { style: 'band', w: 1.4, gap: 0.45 }, cars: 5, power: 'ac', label: 'High-speed electric train, class not known' }),
+    plainFastDiesel: U({ nose: 'plainFast', doors: [0.07, 0.93], doorW: 0.85, leaves: 1, len: 24, win: { style: 'band', w: 1.4, gap: 0.45 }, cars: 5, power: 'diesel', label: 'High-speed diesel train, class not known' }),
   };
 
   // ---- Liveries, by operator ----

@@ -513,37 +513,7 @@ const ICONS = {
 const TRAIN_GLYPH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2" width="9" height="9.5" rx="2"/><path d="M3.5 7h9M6 13.5 5 15M10 13.5l1 1.5"/></svg>';
 const TFL_MARK = `<span class="tfl-mark" aria-hidden="true">${['tube', 'overground', 'elizabeth-line', 'dlr'].map((n) => `<i style="background:${NET_COLORS[n]}"></i>`).join('')}</span>`;
 
-// ---- Train type: a side view of the kind of train, its class, and facility icons ----
-
-const WHITE = 'fill="#fff" fill-opacity=".85"';
-const wheels = (xs) => xs.map((x) => `<circle cx="${x}" cy="21.5" r="2" fill="#1d2330"/>`).join('');
-const pantograph = (x) => `<path d="M${x} 7l5-4.5 5 4.5M${x + 2} 2.5h6" fill="none" stroke="#1d2330" stroke-width="1.2" stroke-linejoin="round"/>`;
-const coach = (x, w) => `<rect x="${x}" y="7" width="${w}" height="12" rx="2"/><rect x="${x + 4}" y="10" width="${w - 8}" height="3.2" rx="1" ${WHITE}/>`;
-
-/** Front to the right; drawn in the operator's colour. 112 x 26. */
-function trainArt(s, freight) {
-  const electric = s.traction === 'electric' && !s.thirdRail;
-  if (s.kind === 'loco') {
-    const loco = `<path d="M66 6h37a3 3 0 0 1 3 3v10H66z"/><rect x="101.5" y="8.5" width="3" height="4" rx=".8" ${WHITE}/>`
-      + `<rect x="67.5" y="8.5" width="3" height="4" rx=".8" ${WHITE}/><rect x="74" y="9" width="22" height="2" rx="1" fill="#fff" fill-opacity=".3"/>`
-      + wheels([71, 77, 95, 101]) + (electric ? pantograph(80) : '');
-    const hauled = freight
-      ? [2, 34].map((x) => `<rect x="${x}" y="16" width="29" height="3" fill="#475467"/><rect x="${x + 2}" y="9" width="25" height="7" rx="1" fill="#98a2b3"/>`).join('') + wheels([7, 26, 39, 58])
-      : coach(2, 29) + coach(34, 29) + wheels([7, 26, 39, 58]);
-    return hauled + loco;
-  }
-  if (s.kind === 'tube') {
-    // Deep-level Tube trains: the round-topped profile of the tunnels they run in.
-    return `<path d="M2 19v-6.5C2 9.5 5 7 9 7h36c4 0 7 2.5 7 5.5V19z"/><rect x="7" y="10" width="40" height="3.2" rx="1" ${WHITE}/>`
-      + `<path d="M55 19v-6.5c0-3 3-5.5 7-5.5h38c3.5 0 6 2.8 6 6v6z"/><rect x="60" y="10" width="37" height="3.2" rx="1" ${WHITE}/><rect x="101.5" y="9.5" width="3" height="4" rx=".8" ${WHITE}/>`
-      + wheels([9, 15, 39, 45, 62, 68, 92, 98]);
-  }
-  const lead = s.kind === 'high-speed'
-    ? `<path d="M55 7h33c8 0 15 4 20 10v2H55z"/><rect x="59" y="10" width="27" height="3.2" rx="1" ${WHITE}/><path d="M92 9.2c4.3.9 8 3.2 10.6 6.3H96z" ${WHITE}/>`
-    : `<path d="M55 7h47a4 4 0 0 1 4 4v8H55z"/><rect x="59" y="10" width="38" height="3.2" rx="1" ${WHITE}/><rect x="101.5" y="9.5" width="3" height="4" rx=".8" ${WHITE}/>`;
-  const roof = electric ? pantograph(68) : s.traction === 'diesel' && s.kind !== 'high-speed' ? '<rect x="74" y="5" width="4" height="2" rx=".5"/>' : '';
-  return coach(2, 50) + lead + roof + wheels([9, 15, 39, 45, 62, 68, 92, 98]);
-}
+// ---- Train type: its class and facility icons ----
 
 // Facility icons, 16 x 16, stroked.
 const FACILITY_ICONS = {
@@ -594,13 +564,16 @@ function shortStock(stock) {
 // Locomotives by who runs them, when the timetable doesn't give a class.
 const FREIGHT_LOCO = { 'DB Cargo': '66', Freightliner: '66', 'GB Railfreight': '66', 'Direct Rail Services': '68', 'Colas Rail': '70', 'Rail Operations Group': '93' };
 const TFL_OPERATOR = { overground: 'London Overground', 'elizabeth-line': 'Elizabeth line', dlr: 'DLR' };
+// Operators whose electric trains all pick up from a third rail: no pantograph.
+const THIRD_RAIL_OPS = new Set(['Southern', 'Southeastern', 'South Western Railway', 'Merseyrail', 'Island Line']);
 const ART_SCALE = 4.4; // px per metre: a 20 m car is 88 px, the train about 25 px tall
 
 /**
- * The vehicles to draw, front first, or null when the class isn't known well
- * enough. A unit's usual length (the timetable doesn't say how many are
- * coupled); a hauled train's locomotive by operator, its coaches or, for
- * freight, wagons by its headcode and as many as its weight suggests.
+ * The vehicles to draw, front first, or null with nothing to go on. A unit's
+ * usual length (the timetable doesn't say how many are coupled); a unit whose
+ * class isn't known (or isn't drawn) as a plain one of its kind; a hauled
+ * train's locomotive by operator, its coaches or, for freight, wagons by its
+ * headcode and as many as its weight suggests.
  */
 function vehiclesOf(t, s) {
   const A = window.StockArt;
@@ -612,6 +585,12 @@ function vehiclesOf(t, s) {
     return [{ cls, cab: true, op }, ...Array.from({ length: coaches }, () => ({ cls: 'mk3', op })), { cls, cab: true, flip: true, rear: true, op }];
   }
   if (cls && A.CLASSES[cls]) return A.unitOf(cls, undefined, op);
+  if (s.kind === 'unit' || s.kind === 'high-speed') {
+    const electric = s.traction === 'electric';
+    const plain = s.kind === 'high-speed' ? (electric ? 'plainFast' : 'plainFastDiesel')
+      : !electric ? 'plainDmu' : s.thirdRail || THIRD_RAIL_OPS.has(op) ? 'plainEmuDc' : 'plainEmu';
+    return A.unitOf(plain, undefined, op);
+  }
   if (s.kind !== 'loco') return null;
   const electric = s.traction === 'electric';
   if (t.freight) {
@@ -642,15 +621,12 @@ function artHtml(t, s) {
   }
 }
 
-/** One line under the route: a small side view, class, top speed, facilities. */
-function metaHtml(t, s, drawn = false) {
+/** One line under the route: class, top speed, facilities. */
+function metaHtml(s) {
   if (!s) return '';
-  const color = badgeOf(t).color;
   // Each item brings the "·" before it; .m-list hides the one starting a line,
   // so a wrapped line never ends or starts with a dot.
   const items = [];
-  // The small generic view only when the train isn't drawn in full below.
-  if (s.kind && !drawn) items.push(`<span class="m-item m-art"><svg class="mini-art" viewBox="0 0 112 26" style="color:${escapeHtml(color)}" aria-hidden="true"><g fill="currentColor">${trainArt(s, t.freight)}</g></svg></span>`);
   if (s.stock) items.push(`<span class="m-item" data-tip="${escapeHtml(s.stock)}">${escapeHtml(shortStock(s.stock))}</span>`);
   if (s.maxMph) items.push(`<span class="m-item" data-tip="Timetabled top speed">Max ${fmtSpeed(s.maxMph * KMH_PER_MPH)}</span>`);
   if (s.tonnes) items.push(`<span class="m-item">${s.tonnes.toLocaleString('en-GB')} t</span>`);
@@ -1059,11 +1035,13 @@ const NO_POSITION = '<svg class="c-nopos" viewBox="0 0 16 16" data-tip="Not on t
 function renderDetail(d) {
   const t = trains.get(d.train.id) ?? d.train;
   renderDetailHead(t);
-  const art = artHtml(t, d.service);
-  setHtml($('d-meta'), metaHtml(t, d.service, Boolean(art)));
-  if ($('d-art').dataset.key !== `${t.id}|${d.service?.drawClass}|${t.operator}`) {
-    $('d-art').dataset.key = `${t.id}|${d.service?.drawClass}|${t.operator}`;
-    setHtml($('d-art'), art);
+  const s = d.service;
+  setHtml($('d-meta'), metaHtml(s));
+  // Redrawn only when what it shows changes, so a scrolled train stays put.
+  const artKey = `${t.id}|${s?.drawClass ?? ''}|${s?.kind ?? ''}|${s?.traction ?? ''}|${t.operator}`;
+  if ($('d-art').dataset.key !== artKey) {
+    $('d-art').dataset.key = artKey;
+    setHtml($('d-art'), artHtml(t, s));
     $('d-art').scrollLeft = 0;
   }
   const status = t.mode ? lineStatusOf(t.line) : null;
