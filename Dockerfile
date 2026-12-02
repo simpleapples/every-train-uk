@@ -10,9 +10,10 @@ ENV NODE_ENV=production \
 COPY package.json ./
 COPY src ./src
 COPY public ./public
-# Built map data (stations, track, TfL lines). CORPUS and the timetable are
-# downloaded at runtime into the state volume, with the NROD account.
-COPY data/stations.json data/track.json.gz data/tfl.json data/tfl-track.json.gz data/tfl-loads.json.gz data/timing-points.json ./data/
+# Built map data (stations, track, TfL lines, Eurostar's stations abroad).
+# CORPUS and the timetable are downloaded at runtime into the state volume,
+# with the NROD account.
+COPY data/stations.json data/track.json.gz data/tfl.json data/tfl-track.json.gz data/tfl-loads.json.gz data/timing-points.json data/continent.json ./data/
 
 RUN mkdir -p /app/state && chown node:node /app/state
 USER node
