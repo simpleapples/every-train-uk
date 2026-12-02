@@ -226,6 +226,13 @@ const OVER_TOP_SPEED = 1.5;
 
 const MAX_HISTORY = 150;
 
+// Longer than this between two places abroad is a misread time, not a train.
+const MAX_LEG_ABROAD_MS = 6 * 60 * 60_000;
+interface AbroadPlan {
+  stops: PlannedStop[];
+  complete: boolean;
+}
+
 const TERMINATED_LINGER_MS = 2 * 60_000;
 const STALE_AFTER_MS = 30 * 60_000;
 // How far a report's planned time may be from the timetable's for the same place.
@@ -331,8 +338,8 @@ export class TrainStore {
     fixes: { exactStarts: 0, lateStarts: 0, steps: 0, tooFast: 0, moved: 0 },
   };
   #berthPredictions = new PredictionErrors(['fixed']);
-  /** Each schedule's placed stops, if any of them is abroad; null if none is. */
-  #abroadPlans = new WeakMap<ScheduleInfo, PlannedStop[] | null>();
+  /** Each schedule's plan abroad (see #abroadPlan), once worked out. */
+  #abroadPlans = new WeakMap<ScheduleInfo, AbroadPlan | null>();
   #stepErrors = new StepErrors();
   #fixing = true;
 
@@ -536,7 +543,7 @@ export class TrainStore {
       // A train standing where the last run could not place it (a junction
       // since given a position) moves to its last report.
       const last = this.#locations.get(rec.history.at(-1)?.key);
-      if (rec.view && rec.view.state !== 'moving' && last && last.key !== rec.view.from.key) rec.view = { ...rec.view, from: last };
+      if (rec.view && !rec.view.estimated && rec.view.state !== 'moving' && last && last.key !== rec.view.from.key) rec.view = { ...rec.view, from: last };
       // Its run may have ended while nobody was listening, so it is neither
       // recorded nor scored (see #score).
       rec.timing = undefined;
@@ -686,7 +693,7 @@ export class TrainStore {
       rec.timing = undefined;
       rec.view = { ...base, state: 'stopped', to: null, runMs: 0, speedKmh: 0, toward };
     } else {
-      rec.view = { ...rec.view!, ...scheduled, delayMin, reportedAt: at, measuredKmh: base.measuredKmh, measuredSection: base.measuredSection, topKmh: base.topKmh };
+      rec.view = { ...rec.view!, ...scheduled, delayMin, reportedAt: at, measuredKmh: base.measuredKmh, measuredSection: base.measuredSection, topKmh: base.topKmh, estimated: undefined };
     }
     this.#index(rec);
     // Steps it made on a run just planned, before TRUST's report came (TRUST lags the describer).
@@ -706,7 +713,8 @@ export class TrainStore {
    */
   #findSchedule(rec: TrainRecord, body: MovementBody, receivedAt: number): void {
     const timetable = this.#timetable;
-    if (rec.schedule || !timetable) return;
+    // Looked up at the activation, and again at the first report: a short-notice change may have come between.
+    if ((rec.schedule && rec.history.length > 1) || !timetable) return;
     if (rec.uid && rec.runDate) rec.schedule = timetable.byUid(rec.uid, rec.runDate);
     if (rec.schedule || !body.planned_timestamp || !body.loc_stanox) return;
     const planned = plannedTime(body, receivedAt);
@@ -768,28 +776,34 @@ export class TrainStore {
     const plan = rec.schedule && this.#abroadPlan(rec.schedule);
     // Ended here. TRUST may end it at the tunnel, where it leaves Great Britain: carried on.
     if (!plan || (rec.view?.state === 'terminated' && rec.view.estimated)) return;
+    const { stops } = plan;
     const last = rec.history.at(-1);
     let points: { place: Place; arr: number; dep: number; stops: boolean }[];
-    let delayMs = 0;
+    // Whether its last point is where it ends; if not, it stands there until it reports or goes stale.
     let ends: boolean;
-    const point = (p: PlannedStop, shift: number) => {
-      const arr = (p.arr ?? p.dep)! + shift;
-      return { place: this.#locations.get(p.key)!, arr, dep: (p.dep ?? p.arr)! + shift, stops: p.call || p.arr !== undefined };
-    };
+    let after: string | undefined;
+    const point = (p: PlannedStop, shift: number) => ({
+      place: this.#locations.get(p.key)!,
+      arr: (p.arr ?? p.dep)! + shift,
+      dep: (p.dep ?? p.arr)! + shift,
+      stops: p.call || p.arr !== undefined,
+    });
     if (last) {
       // Gone abroad: everything after where it last reported is abroad.
-      const i = plan.findLastIndex((p) => p.key === last.key);
-      if (i < 0 || i === plan.length - 1 || !plan.slice(i + 1).every((p) => isAbroad(p.key))) return;
-      delayMs = last.delayMin * 60_000;
-      const left = last.dep ?? last.arr ?? rec.view?.departedAt ?? now;
-      points = [{ ...point(plan[i], delayMs), arr: left, dep: left }, ...plan.slice(i + 1).map((p) => point(p, delayMs))];
-      ends = true;
+      const i = stops.findLastIndex((p) => p.key === last.key);
+      if (i < 0 || i === stops.length - 1 || !stops.slice(i + 1).every((p) => isAbroad(p.key))) return;
+      const delayMs = last.delayMin * 60_000;
+      // From when it left there, as its reports draw it (see ROUNDED_DOWN_MS).
+      const left = (last.dep ?? last.arr ?? now) + ROUNDED_DOWN_MS;
+      points = [{ ...point(stops[i], delayMs), arr: left, dep: left }, ...stops.slice(i + 1).map((p) => point(p, delayMs))];
+      ends = plan.complete;
     } else {
       // Still to come: from where it starts abroad to the first place it reports at.
-      const g = plan.findIndex((p) => !isAbroad(p.key));
+      const g = stops.findIndex((p) => !isAbroad(p.key));
       if (g <= 0) return;
-      points = plan.slice(0, g + 1).map((p) => point(p, 0));
+      points = stops.slice(0, g + 1).map((p) => point(p, 0));
       ends = false;
+      after = stops[g + 1]?.key;
     }
     if (now < points[0].dep) {
       // Kept until it sets off.
@@ -798,6 +812,15 @@ export class TrainStore {
     }
     const k = points.findLastIndex((p) => p.dep <= now);
     const at = k + 1 < points.length && now >= points[k + 1].arr ? k + 1 : k;
+    const end = at === points.length - 1;
+    const state: TrainState = end && ends ? 'terminated' : end || at > k ? 'stopped' : 'moving';
+    const [a, b] = state === 'moving' ? [points[k], points[k + 1]] : [points[at], undefined];
+    const departedAt = b ? a.dep : a.arr;
+    // Past the end of its plan, with no report to take over: the usual rule drops it.
+    if (!end || ends) rec.lastSeen = now;
+    const was = rec.view;
+    if (was?.estimated && was.state === state && was.from.key === a.place.key && was.to?.key === b?.place.key && was.departedAt === departedAt) return;
+
     const headcode = rec.headcode ?? headcodeOf(rec.id);
     const base = {
       id: rec.id,
@@ -807,6 +830,8 @@ export class TrainStore {
       origin: rec.schedule?.origin,
       destination: rec.schedule?.destination,
       freight: NON_PASSENGER_CLASSES.has(headcode[0]),
+      from: a.place,
+      departedAt,
       delayMin: rec.view?.delayMin ?? last?.delayMin ?? 0,
       reportedAt: rec.view?.reportedAt ?? points[0].dep,
       topKmh: topKmhOf(rec),
@@ -814,44 +839,41 @@ export class TrainStore {
       measuredSection: rec.view?.measuredSection,
       estimated: true,
     };
-    let view: TrainView;
-    if (at === points.length - 1) {
-      // There: at the end of its run, or at the first place it reports at, waiting for that report.
-      if (!ends) return;
-      view = { ...base, state: 'terminated', from: points[at].place, departedAt: points[at].arr, to: null, runMs: 0, speedKmh: 0 };
-    } else if (at > k) {
-      view = { ...base, state: 'stopped', from: points[at].place, departedAt: points[at].arr, to: null, runMs: 0, speedKmh: 0, toward: points[at + 1].place.key };
-    } else {
-      const [a, b] = [points[k], points[k + 1]];
+    if (b) {
       const runMs = Math.max(60_000, b.arr - a.dep);
-      view = {
+      rec.view = {
         ...base,
         state: 'moving',
-        from: a.place,
         to: b.place,
-        departedAt: a.dep,
         runMs,
         motion: { startsStopped: a.stops, endsStopped: b.stops, ...railRates(headcode, rec.schedule) },
         speedKmh: capped(this.#speedKmh(a.place.key, b.place.key, runMs), base.topKmh),
       };
+    } else {
+      const toward = state === 'stopped' ? (end ? after : points[at + 1].place.key) : undefined;
+      rec.view = { ...base, state, to: null, runMs: 0, speedKmh: 0, ...(toward && { toward }) };
     }
-    rec.lastSeen = now;
-    const was = rec.view;
-    if (was?.estimated && was.state === view.state && was.from.key === view.from.key && was.to?.key === view.to?.key && was.departedAt === view.departedAt) return;
     rec.timing = undefined;
-    rec.view = view;
     this.#index(rec);
     this.#changed.add(rec.id);
     this.#removed.delete(rec.id);
   }
 
-  /** The schedule's placed stops, if it runs abroad (and has times there); otherwise null. */
-  #abroadPlan(schedule: ScheduleInfo): PlannedStop[] | null {
+  /**
+   * For a schedule that runs abroad: its stops that are placed, and whether
+   * the last of them is where it ends. Null if it doesn't run abroad, or its
+   * times there make no sense.
+   */
+  #abroadPlan(schedule: ScheduleInfo): AbroadPlan | null {
+    if (!schedule.abroad) return null;
     let plan = this.#abroadPlans.get(schedule);
     if (plan === undefined) {
-      const stops = this.#timetable?.plannedStops?.(schedule.uid, schedule.date)
-        ?.filter((p) => this.#locations.get(p.key) && (p.arr ?? p.dep) !== undefined);
-      plan = stops?.some((p) => isAbroad(p.key)) ? stops : null;
+      const all = this.#timetable?.plannedStops?.(schedule.uid, schedule.date) ?? [];
+      const stops = all.filter((p) => this.#locations.get(p.key) && (p.arr ?? p.dep) !== undefined);
+      // Hours between two places is a time misread, not a train.
+      const sane = stops.every((p, i) => i === 0 || (p.arr ?? p.dep)! - (stops[i - 1].dep ?? stops[i - 1].arr)! < MAX_LEG_ABROAD_MS);
+      const final = all.findLast((p) => p.call) ?? all.at(-1);
+      plan = sane && stops.some((p) => isAbroad(p.key)) ? { stops: stops.slice(0, stops.indexOf(final!) + 1 || stops.length), complete: stops.includes(final!) } : null;
       this.#abroadPlans.set(schedule, plan);
     }
     return plan;

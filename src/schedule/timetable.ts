@@ -22,6 +22,8 @@ export interface ScheduleInfo {
   origin: string;
   destination: string;
   service?: ServiceCodes;
+  /** Timed somewhere beyond the Channel Tunnel, where nothing reports it. */
+  abroad?: boolean;
 }
 
 /** The schedule's CIF codes for the train itself; see service.ts. */
@@ -43,6 +45,7 @@ interface Schedule {
   /** STP_RANK of the schedule kept, so a VSTP overlay can tell whether it wins. */
   rank: number;
   service?: ServiceCodes;
+  abroad?: boolean;
   /**
    * Per location, STRIDE ints: key index, arrival, departure, pass
    * (half-minutes after the date's midnight, -1 if none), calls (1/0), the
@@ -211,7 +214,7 @@ export class Timetable implements ScheduleLookup {
 
   /** Keeps a schedule for one date, replacing any it had; false if it is not worth keeping. */
   #add(s: CifSchedule, date: string, rank: number): boolean {
-    const stops = this.#pack(s.schedule_segment?.schedule_location ?? []);
+    const stops = this.#pack(s.schedule_segment?.schedule_location ?? [], s.atoc_code === 'ES');
     if (stops.length < 2 * STRIDE) return false;
     // Earlier days only matter for trains still running after midnight.
     if (date !== this.dates[this.dates.length - 1] && lastTime(stops) < 2880) return false;
@@ -224,6 +227,7 @@ export class Timetable implements ScheduleLookup {
       service: serviceCodes(s),
       stops,
     };
+    for (let i = 0; i < stops.length && !schedule.abroad; i += STRIDE) if (isAbroad(this.#keys[stops[i]])) schedule.abroad = true;
     const id = `${schedule.uid}|${date}`;
     this.#remove(id);
     this.#byUid.set(id, schedule);
@@ -324,6 +328,7 @@ export class Timetable implements ScheduleLookup {
       origin: this.#nameOf(this.#keys[s.stops[first]]),
       destination: this.#nameOf(this.#keys[s.stops[last]]),
       ...(s.service && { service: s.service }),
+      ...(s.abroad && { abroad: true }),
     };
   }
 
@@ -351,7 +356,8 @@ export class Timetable implements ScheduleLookup {
     return p;
   }
 
-  #pack(locations: CifLocation[]): Int32Array {
+  /** `cet`: Eurostar, whose times on the Continent are its own (freight from Calais is timed in London's). */
+  #pack(locations: CifLocation[], cet: boolean): Int32Array {
     // Passenger trains: calls are the stops with public times. Others
     // (empty stock, freight) have none; their calls are where they stop.
     const isPublic = (v: string | null | undefined) => Boolean(v) && v !== '0000';
@@ -359,9 +365,9 @@ export class Timetable implements ScheduleLookup {
     const out = new Int32Array(locations.length * STRIDE);
     let offset = 0;
     let last = -Infinity;
-    // Times only go forward; a smaller one has crossed midnight. On the
-    // Continent they are Central European Time, an hour ahead of London's all
-    // year (both change their clocks on the same days).
+    // Times only go forward; a smaller one has crossed midnight. Eurostar's
+    // on the Continent are Central European Time, an hour ahead of London's
+    // all year (both change their clocks on the same days).
     const time = (v: string | null | undefined, ahead: number) => {
       const t = parseTime(v);
       if (t === NONE) return NONE;
@@ -373,7 +379,7 @@ export class Timetable implements ScheduleLookup {
     locations.forEach((l, i) => {
       const tiploc = l.tiploc_code?.trim() ?? '';
       const key = this.#stanoxOf.get(tiploc) ?? tiploc;
-      const ahead = isAbroad(key) ? 120 : 0;
+      const ahead = cet && isAbroad(key) ? 120 : 0;
       const arr = time(l.arrival, ahead);
       const pass = time(l.pass, ahead);
       const dep = time(l.departure, ahead);

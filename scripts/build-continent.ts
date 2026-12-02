@@ -10,7 +10,7 @@
 // The download is cached in data/cache/.
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { type LonLat, simplify } from './lib/graph.ts';
+import { type LonLat, meters, simplify } from './lib/graph.ts';
 
 const CACHE = new URL('../data/cache/eurostar-osm.json', import.meta.url);
 const OUT = new URL('../data/continent.json', import.meta.url);
@@ -26,14 +26,14 @@ const TOLERANCE_M = 5;
 // stops in the relations (or stations) that are each. Network Rail's names for them are
 // abbreviated ("AMSTERDAM C.S.") or wrong (Amsterdam as "carriage sidings").
 const STATIONS: Record<string, { name: string; osm: RegExp }> = {
-  PARISND: { name: 'Paris Nord', osm: /^Paris.*Nord/ },
-  LILLE: { name: 'Lille Europe', osm: /^Lille.Europe/ },
-  CALAFGV: { name: 'Calais-Fréthun', osm: /Fréthun/ },
-  CALAFGB: { name: 'Calais-Fréthun (GBRf)', osm: /Fréthun/ },
-  BRUXMID: { name: 'Brussels-Midi', osm: /Midi|Zuid/ },
-  ROTTCS: { name: 'Rotterdam Centraal', osm: /^Rotterdam/ },
-  AMSTSCH: { name: 'Schiphol Airport', osm: /Schiphol/ },
-  AMSTDAM: { name: 'Amsterdam Centraal', osm: /^Amsterdam/ },
+  PARISND: { name: 'Paris Nord', osm: /^(Gare de )?Paris[ -]?(Gare du )?Nord/ },
+  LILLE: { name: 'Lille Europe', osm: /^(Gare (de )?)?Lille[ -]Europe/ },
+  CALAFGV: { name: 'Calais-Fréthun', osm: /^(Gare (de )?)?Calais ?- ?Fréthun/ },
+  CALAFGB: { name: 'Calais-Fréthun (GBRf)', osm: /^(Gare (de )?)?Calais ?- ?Fréthun/ },
+  BRUXMID: { name: 'Brussels-Midi', osm: /^(Bruxelles-Midi|Brussel-Zuid)/ },
+  ROTTCS: { name: 'Rotterdam Centraal', osm: /^Rotterdam Centraal/ },
+  AMSTSCH: { name: 'Schiphol Airport', osm: /^(Schiphol Airport|Luchthaven Schiphol)/ },
+  AMSTDAM: { name: 'Amsterdam Centraal', osm: /^Amsterdam Centraal/ },
 };
 
 interface Element {
@@ -56,7 +56,9 @@ async function download(): Promise<Element[]> {
         console.log(`asking ${server}`);
         const res = await fetch(server, { method: 'POST', body: new URLSearchParams({ data: query }), headers: { 'User-Agent': 'every-train/0.1 (+https://github.com/simpleapples/every-train)' }, signal: AbortSignal.timeout(200_000) });
         const text = await res.text();
-        if (res.ok && text.includes('"elements"')) {
+        // A timed-out query still answers, with what it got so far and a remark.
+        const answer = res.ok ? (JSON.parse(text) as { elements?: unknown[]; remark?: string }) : undefined;
+        if (answer?.elements?.length && !answer.remark) {
           await writeFile(CACHE, text);
           break;
         }
@@ -86,6 +88,8 @@ for (const [tiploc, { name, osm }] of Object.entries(STATIONS)) {
   // A station's stop is where each direction's train stops: their middle.
   const lon = found.reduce((n, s) => n + s.lon!, 0) / found.length;
   const lat = found.reduce((n, s) => n + s.lat!, 0) / found.length;
+  const spread = Math.max(...found.map((s) => meters([s.lon!, s.lat!], [lon, lat])));
+  if (spread > 1000) throw new Error(`${tiploc}: the stops named like ${name} are ${Math.round(spread)} m apart; check STATIONS`);
   const [x, y] = round([lon, lat]);
   stations[tiploc] = { name, lat: y, lon: x };
 }

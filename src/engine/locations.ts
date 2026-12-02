@@ -15,8 +15,8 @@ export type StanoxTable = Record<string, { tiplocs: string[]; name?: string }>;
 
 /**
  * A place outside Great Britain: CORPUS numbers the Continent's from 00001 to
- * 00999. Nothing reports trains there, and the timetable gives their times
- * there in Central European Time.
+ * 00999. Nothing reports trains there, and Eurostar's timetable gives its
+ * times there in Central European Time.
  */
 export const isAbroad = (key: string | null | undefined): boolean => Boolean(key && /^00\d{3}$/.test(key));
 

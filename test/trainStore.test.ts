@@ -142,7 +142,7 @@ describe('TrainStore', () => {
         '00950': { tiplocs: ['AMSTDAM'] },
       });
       const eurostar = (stops: { key: string; call: boolean; arr?: number; dep?: number }[]) => {
-        const es = { uid: 'C20001', date: '2026-10-31', atoc: 'ES', origin: '', destination: '' };
+        const es = { uid: 'C20001', date: '2026-10-31', atoc: 'ES', origin: '', destination: '', abroad: true };
         return { byUid: (uid: string) => (uid === 'C20001' ? es : undefined), match: () => undefined, plannedStops: () => stops };
       };
       const report = (body: Record<string, string | null>) => movement({ train_id: '639I12MO31', toc_id: '06', ...body });
@@ -165,7 +165,8 @@ describe('TrainStore', () => {
           store.prune(now);
           return store.snapshot()[0];
         };
-        expect(at(T0 + 42 * MIN)).toMatchObject({ state: 'moving', estimated: true, from: { key: '89582' }, to: { key: '00850' }, departedAt: T0 + 41 * MIN, runMs: 94 * MIN, delayMin: 10 });
+        // Half a minute after TRUST's stamp, as its reports are drawn.
+        expect(at(T0 + 42 * MIN)).toMatchObject({ state: 'moving', estimated: true, from: { key: '89582' }, to: { key: '00850' }, departedAt: T0 + 41.5 * MIN, runMs: 93.5 * MIN, delayMin: 10 });
         expect(at(T0 + 140 * MIN)).toMatchObject({ state: 'stopped', from: { key: '00850' }, toward: '00950' });
         expect(at(T0 + 150 * MIN)).toMatchObject({ state: 'moving', from: { key: '00850' }, to: { key: '00950' }, departedAt: T0 + 148 * MIN, motion: { startsStopped: true, endsStopped: true } });
         // Long after its last report, still on the map.
@@ -204,6 +205,46 @@ describe('TrainStore', () => {
         const [t] = store.snapshot();
         expect(t).toMatchObject({ state: 'moving', from: { key: '89582' }, to: { key: '63631' } });
         expect(t.estimated).toBeUndefined();
+      });
+
+      it('waits at the tunnel for a train from abroad that has not reported, then drops it', () => {
+        const store = new TrainStore(places);
+        store.setTimetable(eurostar([
+          { key: '00850', call: true, dep: T0 },
+          { key: '89582', call: false, dep: T0 + 90 * MIN },
+          { key: '63631', call: true, arr: T0 + 125 * MIN },
+        ]));
+        store.apply(activate, T0 - 10 * MIN);
+        store.prune(T0 + 89 * MIN);
+        store.prune(T0 + 91 * MIN);
+        expect(store.snapshot()[0]).toMatchObject({ state: 'stopped', estimated: true, from: { key: '89582' }, toward: '63631' });
+        store.prune(T0 + 125 * MIN);
+        expect(store.snapshot()).toEqual([]);
+      });
+
+      it('stops short, not terminated, where its places abroad run out before its destination', () => {
+        const store = new TrainStore(places);
+        store.setTimetable(eurostar([
+          { key: '89582', call: false, dep: T0 },
+          { key: '00850', call: true, arr: T0 + 90 * MIN, dep: T0 + 95 * MIN },
+          // Bourg-Saint-Maurice: no position.
+          { key: '00768', call: true, arr: T0 + 400 * MIN },
+        ]));
+        store.apply(activate, T0 - MIN);
+        store.apply(report({ loc_stanox: '89582', next_report_stanox: null }), T0);
+        store.prune(T0 + 89 * MIN);
+        store.prune(T0 + 91 * MIN);
+        expect(store.snapshot()[0]).toMatchObject({ state: 'stopped', from: { key: '00850' } });
+        // Then dropped like any train that stops reporting.
+        store.prune(T0 + 125 * MIN);
+        expect(store.snapshot()).toEqual([]);
+      });
+
+      it('never runs a train toward a place abroad from its reports alone', () => {
+        const store = new TrainStore(places);
+        store.apply(report({ loc_stanox: '89582', next_report_stanox: '00850', next_report_run_time: '154' }), T0);
+        store.prune(T0 + MIN);
+        expect(store.snapshot()[0]).toMatchObject({ state: 'stopped', from: { key: '89582' } });
       });
     });
 

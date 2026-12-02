@@ -155,6 +155,19 @@ describe('Timetable', () => {
     ], [DAY]);
     expect(t.plannedStops('C20001', DAY)!.map((p) => p.arr ?? p.dep)).toEqual([NOON, NOON + 31 * MIN, NOON + 65 * MIN]);
     expect(t.plannedStops('C20002', DAY)!.at(-1)!.arr).toBe(NOON + 11 * 60 * MIN + 5 * MIN);
+    expect(t.byUid('C20001', DAY)?.abroad).toBe(true);
+  });
+
+  it("keeps freight's times from Calais as they are: London's", async () => {
+    const t = await Timetable.fromLines([
+      ...TIPLOCS,
+      tiploc('CALAFGB', '00712', 'CALAIS FRETHUN (GBRF)'),
+      tiploc('CHUNCTR', '89582', 'EUROTUNNEL BOUNDARY'),
+      tiploc('DOLANDM', '89590', 'DOLLANDS MOOR'),
+      schedule({ uid: 'C30001', atoc: 'ZZ', headcode: '4M91', locs: [{ tiploc: 'CALAFGB', dep: '1110' }, { tiploc: 'CHUNCTR', pass: '1150' }, { tiploc: 'DOLANDM', arr: '1200' }] }),
+    ], [DAY]);
+    expect(t.plannedStops('C30001', DAY)![0].dep).toBe(NOON - 50 * MIN);
+    expect(t.byUid('C30001', DAY)?.abroad).toBe(true);
   });
 
   it('keeps the platform planned at each location', async () => {

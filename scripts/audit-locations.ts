@@ -26,7 +26,10 @@ const OFF_TRACK_M = 400;
 const TFL_RUN = new Set(['LO', 'XR', 'LT']);
 
 const read = <T>(path: string) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')) as T;
-const stations = { ...read<StationTable>('data/stations.json'), ...read<{ stations: StationTable }>('data/continent.json').stations };
+const stations = {
+  ...read<StationTable>('data/stations.json'),
+  ...(existsSync(new URL('../data/continent.json', import.meta.url)) ? read<{ stations: StationTable }>('data/continent.json').stations : {}),
+};
 const stanox = read<StanoxTable>(existsSync(new URL('../data/stanox.json', import.meta.url)) ? 'data/stanox.json' : 'state/stanox.json');
 const points = read<TimingPointTable>('data/timing-points.json');
 const locations = LocationIndex.byStanox(stations, stanox, points);
