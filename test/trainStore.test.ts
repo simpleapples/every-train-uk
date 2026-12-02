@@ -240,6 +240,25 @@ describe('TrainStore', () => {
         expect(store.snapshot()).toEqual([]);
       });
 
+      it("takes no notice of TRUST's late reports from abroad", () => {
+        const store = new TrainStore(places);
+        store.setTimetable(eurostar([
+          { key: '00850', call: true, dep: T0 },
+          { key: '89582', call: false, dep: T0 + 90 * MIN },
+          { key: '63631', call: true, arr: T0 + 125 * MIN },
+        ]));
+        store.apply(activate, T0 - 10 * MIN);
+        store.apply(report({ loc_stanox: '89582', actual_timestamp: String(T0 + 92 * MIN), next_report_stanox: '63631', next_report_run_time: '35' }), T0 + 92 * MIN);
+        // Its departure from Brussels, an hour ahead in Brussels' clock, comes once it is in Great Britain.
+        store.apply(report({ loc_stanox: '00850', event_type: 'DEPARTURE', actual_timestamp: String(T0 + 62 * MIN), next_report_stanox: '89582', next_report_run_time: '90' }), T0 + 94 * MIN);
+        store.prune(T0 + 95 * MIN);
+        expect(store.snapshot()[0]).toMatchObject({ state: 'moving', from: { key: '89582' }, to: { key: '63631' } });
+        expect(store.train('639I12MO31')!.history.map((h) => h.key)).toEqual(['89582']);
+        // Nor does one start a train.
+        store.apply(movement({ train_id: '009I13MO31', toc_id: '06', loc_stanox: '00850', next_report_stanox: '89582' }), T0 + 96 * MIN);
+        expect(store.train('009I13MO31')).toBeUndefined();
+      });
+
       it('never runs a train toward a place abroad from its reports alone', () => {
         const store = new TrainStore(places);
         store.apply(report({ loc_stanox: '89582', next_report_stanox: '00850', next_report_run_time: '154' }), T0);

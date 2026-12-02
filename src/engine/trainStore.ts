@@ -575,6 +575,11 @@ export class TrainStore {
   #move(body: MovementBody, receivedAt: number): void {
     const id = body.train_id;
     if (!id || this.#skipTocs.has(body.toc_id ?? '')) return;
+    // TRUST's few reports from abroad (Eurostar leaving Paris or Brussels)
+    // come hours late, timed in Central European Time, often after the train
+    // has reported in Great Britain: they would draw it going back. Where a
+    // train is beyond the tunnel is its timetable's to say (see #abroad).
+    if (isAbroad(body.loc_stanox)) return;
     let rec = this.#trains.get(id);
     if (!rec) {
       rec = { id, toc: body.toc_id ?? '', history: [], lastSeen: receivedAt };
