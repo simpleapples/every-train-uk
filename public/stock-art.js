@@ -199,7 +199,16 @@
       front: (h) => `M0,1.4 L0.9,1.4 L0.9,${h} L0,${h} Z`,
       light: [0.2, 2.1],
     },
-    // PEP-derived and other older units (313, 455, 456, 507, 508): a flat face.
+    // CAF 333: a raked, rounded nose, dark round the windscreen, the warning colour wrapping round below.
+    caf333: {
+      cab: 2.2,
+      shape: (L, h) => `M2.3,0 ${tail(L, h)} L0.3,${h} Q0.04,${h} 0.04,${h - 0.3} L0.1,1.55 C0.3,0.95 0.95,0.2 2.3,0 Z`,
+      screen: 'M2.1,0.3 C1.5,0.33 1.05,0.6 0.75,0.95 L0.42,1.5 L2.1,1.5 Z',
+      front: (h) => `M0,1.5 L1.35,1.5 L1.25,${h} L0,${h} Z`,
+      light: [0.25, 2.0],
+      mask: '#1a1f24',
+    },
+    // PEP-derived and other older units (313, 319, 455, 456, 507, 508): a flat face.
     flat: {
       cab: 1.0,
       shape: (L, h) => `M0.8,0 ${tail(L, h)} L0.08,${h} L0.04,${h - 0.1} L0.06,0.3 Q0.1,0 0.8,0 Z`,
@@ -283,6 +292,14 @@
       front: (h) => `M0,0 L0.95,0 L0.95,${h} L0,${h} Z`,
       light: [0.15, 1.8],
     },
+    // D78 Stock rebuilt as a D-Train (484): flat like 1972 Stock, the warning colour low on the face only.
+    d78: {
+      cab: 1.0,
+      shape: (L, h) => `M0.5,0 L${L - 0.4},0 Q${L},0 ${L},0.5 L${L},${h} L0.05,${h} L0.03,0.4 Q0.05,0 0.5,0 Z`,
+      screen: 'M0.9,0.45 L0.12,0.45 L0.1,1.3 L0.9,1.3 Z',
+      front: (h) => `M0,1.35 L0.12,1.35 L0.12,${h} L0,${h} Z`,
+      light: [0.15, 1.8],
+    },
     tube24: { // 2024 Stock: smooth and sloping.
       cab: 1.6,
       shape: (L, h) => `M1.4,0 L${L - 0.4},0 Q${L},0 ${L},0.5 L${L},${h} L0.3,${h} Q0.02,${h} 0.02,${h - 0.25} L0.1,1.2 C0.2,0.4 0.6,0 1.4,0 Z`,
@@ -318,6 +335,8 @@
   const CLASSES = {
     // Electric units
     '313': U({ nose: 'flat', doors: [0.25, 0.75], win: { style: 'sep', w: 1.5, gap: 0.45 }, cars: 3, power: 'dual', op: 'Great Northern', label: 'Class 313' }),
+    '319': U({ nose: 'flat', doors: [0.25, 0.75], doorW: 1.5, win: { style: 'sep', w: 1.4, gap: 0.4 }, power: 'dual', op: 'Northern', label: 'Class 319' }),
+    '333': U({ nose: 'caf333', doors: [0.3, 0.7], doorW: 1.3, len: 23.4, win: { style: 'band', w: 1.4, gap: 0.4 }, power: 'ac', op: 'Northern', label: 'Class 333' }),
     '317': U({ nose: 'mk3emu', doors: [0.3, 0.7], doorW: 1.2, win: { style: 'sep', w: 1.5, gap: 0.4 }, len: 20, power: 'ac', op: 'Greater Anglia', label: 'Class 317' }),
     '318': U({ nose: 'mk3emu', doors: [0.08, 0.92], doorW: 0.9, leaves: 1, win: { style: 'sep', w: 1.6, gap: 0.45 }, cars: 3, power: 'ac', op: 'ScotRail', label: 'Class 318' }),
     '320': U({ nose: 'mk3emu', doors: [0.3, 0.7], doorW: 1.2, win: { style: 'sep', w: 1.6, gap: 0.45 }, cars: 3, power: 'ac', op: 'ScotRail', label: 'Class 320' }),
@@ -348,6 +367,7 @@
     '458': U({ nose: 'juniper', doors: [0.3, 0.7], doorW: 1.3, cars: 5, power: 'dc', op: 'South Western Railway', label: 'Class 458 Juniper' }),
     '465': U({ nose: 'networker', doors: [0.25, 0.75], doorW: 1.4, win: { style: 'band', w: 1.4, gap: 0.4 }, power: 'dc', op: 'Southeastern', label: 'Class 465 Networker' }),
     '466': U({ nose: 'networker', doors: [0.25, 0.75], doorW: 1.4, win: { style: 'band', w: 1.4, gap: 0.4 }, cars: 2, power: 'dc', op: 'Southeastern', label: 'Class 466 Networker' }),
+    '484': U({ nose: 'd78', doors: [0.16, 0.39, 0.61, 0.84], doorW: 1.1, leaves: 1, win: { style: 'sep', w: 1.6, gap: 0.4 }, len: 18.4, h: 2.4, cars: 2, power: 'dc', op: 'Island Line', label: 'Class 484 D-Train' }),
     '507': U({ nose: 'flat', doors: [0.25, 0.75], win: { style: 'sep', w: 1.4, gap: 0.4 }, cars: 3, power: 'dc', op: 'Merseyrail', label: 'Class 507' }),
     '508': U({ nose: 'flat', doors: [0.25, 0.75], win: { style: 'sep', w: 1.4, gap: 0.4 }, cars: 3, power: 'dc', op: 'Merseyrail', label: 'Class 508' }),
     '700': U({ nose: 'desiroCity', doors: [0.28, 0.72], doorW: 1.6, cars: 12, power: 'dual', op: 'Thameslink', label: 'Class 700 Desiro City' }),
@@ -463,6 +483,7 @@
     'Greater Anglia': { ...L0, body: '#eceef0', door: '#d70428', stripes: [[2.0, 0.2, '#d70428']] },
     'West Midlands Trains': { ...L0, body: '#e8761c', roof: '#6e5a48', door: '#d26812', stripes: [[2.2, 0.08, '#1c1c1c']] },
     'London Northwestern Railway': { ...L0, body: '#21493b', roof: '#5a6a62', door: '#2c5c4b', stripes: [[1.75, 0.62, '#9aa4a8']] },
+    'Island Line': { ...L0, body: '#456a94', roof: '#b8bec6', door: '#557aa3', skirt: '#3a3f46', stripes: [[2.25, 0.05, YELLOW]] },
     Merseyrail: { ...L0, body: '#ffcd00', roof: '#9a9fa6', band: '#1c2026', door: '#f0b800', skirt: '#4a4f56', front: '#ffcd00', stripes: [[1.85, 0.5, '#5a5f66']] },
     'Hull Trains': { ...L0, body: '#1f2a4a', roof: '#4b5470', band: '#141b31', door: '#2a3760', stripes: [[2.05, 0.12, '#de005c']] },
     'Grand Central': { ...L0, body: '#1f1f22', roof: '#4a4a4f', band: '#101012', door: '#2b2b2f', stripes: [[2.05, 0.12, '#f47b20']] },
