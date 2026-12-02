@@ -80,6 +80,13 @@ describe('describeService', () => {
     expect(describeService(info('TL', { power: 'EMU', timingLoad: '700' }))?.thirdRail).toBeUndefined();
   });
 
+  it("draws Eurostar's trains as the e320, saying which fleets it may be", () => {
+    const es = (origin: string, destination: string) => describeService({ ...info('ES', { power: 'EMU', speed: '186' }), origin, destination });
+    expect(es('London St Pancras International', 'Paris Nord')).toMatchObject({ stock: 'Class 373/374 e300 or e320', drawClass: '374', kind: 'high-speed' });
+    expect(es('Amsterdam Centraal', 'London St Pancras International')).toMatchObject({ stock: 'Class 374 e320', drawClass: '374', kind: 'high-speed' });
+    expect(es('Amsterdam Centraal', 'London St Pancras International')?.features.map((f) => f.id)).toContain('air-con');
+  });
+
   it('says nothing without codes', () => {
     expect(describeService(info('GR'))).toBeUndefined();
     expect(describeService(undefined)).toBeUndefined();

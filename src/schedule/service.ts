@@ -54,7 +54,7 @@ const FAMILIES: Record<string, string> = {
   '158': 'Express Sprinter', '165': 'Networker Turbo', '165/166': 'Networker Turbo', '166': 'Networker Turbo',
   '170': 'Turbostar', '171': 'Turbostar', '172': 'Turbostar', '175': 'Coradia', '180': 'Adelante', '185': 'Desiro',
   '195': 'Civity', '196': 'Civity', '197': 'Civity', '220': 'Voyager', '220/221': 'Voyager', '221': 'Super Voyager',
-  '222': 'Meridian', '231': 'FLIRT', '331': 'Civity', '345': 'Aventra', '350': 'Desiro', '357': 'Electrostar',
+  '222': 'Meridian', '231': 'FLIRT', '373': 'e300', '374': 'e320', '373/374': 'e300 or e320', '331': 'Civity', '345': 'Aventra', '350': 'Desiro', '357': 'Electrostar',
   '360': 'Desiro', '375': 'Electrostar', '376': 'Electrostar', '377': 'Electrostar', '378': 'Capitalstar',
   '379': 'Electrostar', '380': 'Desiro', '385': 'AT200', '387': 'Electrostar', '390': 'Pendolino', '395': 'Javelin',
   '397': 'Civity', '398': 'Citylink', '399': 'Citylink', '444': 'Desiro', '450': 'Desiro', '458': 'Juniper',
@@ -90,26 +90,28 @@ const AIR_CONDITIONED = new Set([
   '395', '397', '444', '450', '458', '700', '701', '707', '710', '717', '720', '730', '745', '755', '756', '777',
   '800', '801', '802', '803', '805', '807', '810',
   '158', '159', '166', '168', '170', '171', '172', '175', '180', '185', '195', '196', '197', '220', '221', '222', '231',
-  '158/168/170/175', '220/221',
+  '158/168/170/175', '220/221', '373/374',
 ]);
 const AIR_CON: Feature = { id: 'air-con', label: 'Air-conditioned' };
 
 // Electric units that only pick up from a third rail (Southern region, Merseyrail, Island Line).
 const THIRD_RAIL = /^(375|376|377|444|450|455|456|458|465|466|483|484|507|508|701|707|777)$/;
 // Groups of classes that look alike enough to draw as their first; the others
-// ("158/168/170/175") are not drawn as any one of them.
-const DRAW_GROUPS: Record<string, string> = { '150/153/155/156': '150', '165/166': '165', '220/221': '220' };
+// ("158/168/170/175") are not drawn as any one of them. Eurostar's two fleets
+// don't look alike, but the timetable never says which: drawn as the e320,
+// most of the fleet.
+const DRAW_GROUPS: Record<string, string> = { '150/153/155/156': '150', '165/166': '165', '220/221': '220', '373/374': '374' };
 const drawClassOf = (cls: string | undefined, power: string | undefined) =>
   power === 'HST' ? '43' : cls && (/^\d{3}$/.test(cls) ? cls : DRAW_GROUPS[cls]);
 
 // Classes drawn with a streamlined nose.
-const HIGH_SPEED = /^(220|221|222|373|374|390|395|80\d|810|220\/221)$/;
+const HIGH_SPEED = /^(220|221|222|373|374|390|395|80\d|810|220\/221|373\/374)$/;
 
 export function describeService(info: ScheduleInfo | undefined): ServiceDetails | undefined {
   const c = info?.service;
   if (!c) return undefined;
   const hauled = c.power === 'D' || c.power === 'E' || c.power === 'ED';
-  const cls = classOf(c);
+  const cls = classOf(c) ?? eurostarClass(info);
   const features = [
     c.seating === 'B' ? { id: 'first', label: 'First class' } as const : undefined,
     c.sleepers ? { id: 'sleeper', label: 'Sleeper' } as const : undefined,
@@ -136,6 +138,13 @@ function classOf(c: ServiceCodes): string | undefined {
   if (c.power === 'EMU') return EMU_LOADS[load] ?? (/^\d{3}$/.test(load) ? load : undefined);
   if (c.power === 'DMU' || c.power === 'DEM') return DMU_LOADS[load] ?? (/^\d{3}$/.test(load) ? load : undefined);
   return undefined;
+}
+
+// Eurostar's schedules give no timing load. Only its e320s (374) run to the
+// Netherlands; to Paris and Brussels it may be either fleet.
+function eurostarClass(info: ScheduleInfo): string | undefined {
+  if (info.atoc !== 'ES' || info.service?.power !== 'EMU') return undefined;
+  return /Amsterdam|Rotterdam/.test(`${info.origin} ${info.destination}`) ? '374' : '373/374';
 }
 
 function classLabel(cls: string, atoc: string): string {
